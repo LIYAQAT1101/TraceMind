@@ -1,0 +1,6 @@
+{
+  "name": "TraceMind",
+  "description": "An adaptive misconception and prerequisite diagnostic engine that maps broken knowledge gaps on an interactive graph and guides students through a 60-second Socratic micro-repair.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
