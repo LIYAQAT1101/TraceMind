@@ -42,9 +42,12 @@ export function allowMethods(
   methods: string[],
 ): boolean {
   const method = (req.method ?? 'GET').toUpperCase();
+  const allowed = [...methods, 'OPTIONS'].join(', ');
   if (method === 'OPTIONS') {
-    res.setHeader('Allow', [...methods, 'OPTIONS'].join(', '));
-    res.statusCode = 204;
+    res.setHeader('Allow', allowed);
+    res.setHeader('Access-Control-Allow-Methods', allowed);
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.statusCode = 200;
     res.end();
     return false;
   }
