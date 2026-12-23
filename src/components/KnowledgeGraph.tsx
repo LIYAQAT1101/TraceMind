@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   Lock,
   Maximize2,
@@ -18,6 +19,8 @@ interface KnowledgeGraphProps {
   solvedIndependently: boolean;
   selectedNodeId: string;
   onSelectNode: (nodeId: string) => void;
+  expandPrereqSignal?: number;
+  highlightSection?: boolean;
 }
 
 const STATUS_META: Record<
@@ -86,6 +89,8 @@ export function KnowledgeGraph({
   solvedIndependently,
   selectedNodeId,
   onSelectNode,
+  expandPrereqSignal = 0,
+  highlightSection = false,
 }: KnowledgeGraphProps) {
   const layout = useMemo(
     () => computeGraphLayout(branch, repaired, solvedIndependently),
@@ -96,6 +101,7 @@ export function KnowledgeGraph({
   const [fitZoom, setFitZoom] = useState(1);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [activeChainId, setActiveChainId] = useState<string | null>(null);
   const dragState = useRef<{ active: boolean; startX: number; startY: number; origX: number; origY: number }>({
     active: false,
     startX: 0,
@@ -103,6 +109,63 @@ export function KnowledgeGraph({
     origX: 0,
     origY: 0,
   });
+
+  const rootNode = branch.nodes.find((n) => n.role === 'root') ?? branch.nodes[0];
+  const bridgeNode = branch.nodes.find((n) => n.role === 'bridge') ?? branch.nodes[1] ?? rootNode;
+  const targetNode =
+    branch.nodes.find((n) => n.role === 'target') ?? branch.nodes[branch.nodes.length - 1];
+
+  const firstSentence = (text: string) => {
+    const clean = text.trim();
+    const match = clean.match(/^.*?[.!?](?:\s|$)/);
+    return match ? match[0].trim() : clean;
+  };
+
+  const chainNodes = useMemo(
+    () => [
+      {
+        id: 'core',
+        label: 'Core Concept',
+        subtitle: targetNode?.shortLabel || 'Context',
+        nodeId: targetNode?.id ?? rootNode.id,
+        tone: repaired ? 'emerald' : 'neutral',
+        microLesson: firstSentence(targetNode?.summary || branch.diagnosisSummary),
+      },
+      {
+        id: 'prereq',
+        label: 'Hidden Prerequisite',
+        subtitle: rootNode.shortLabel || rootNode.title,
+        nodeId: rootNode.id,
+        tone: repaired ? 'emerald' : 'red',
+        microLesson: firstSentence(rootNode.summary),
+      },
+      {
+        id: 'mistake',
+        label: repaired ? 'Mistake Resolved' : 'Your Mistake',
+        subtitle: branch.errorType,
+        nodeId: bridgeNode.id,
+        tone: repaired ? 'emerald' : 'amber',
+        microLesson: firstSentence(branch.diagnosisSummary),
+      },
+      {
+        id: 'rule',
+        label: solvedIndependently ? 'Repaired Rule · Mastered' : repaired ? 'Repaired Rule · Active' : 'Repaired Rule',
+        subtitle: repaired ? 'Unlocked' : 'Complete repair',
+        nodeId: repaired ? targetNode.id : rootNode.id,
+        tone: repaired ? 'emerald' : 'neutral',
+        microLesson: repaired
+          ? firstSentence(bridgeNode.summary || rootNode.whyItMatters)
+          : `Pass the Socratic check and own-words Feynman validator on "${rootNode.title}" to turn the broken link solid green.`,
+      },
+    ],
+    [branch.diagnosisSummary, branch.errorType, bridgeNode, repaired, rootNode, solvedIndependently, targetNode],
+  );
+
+  const activeChainNode = chainNodes.find((n) => n.id === activeChainId) ?? null;
+
+  useEffect(() => {
+    setActiveChainId(expandPrereqSignal > 0 ? 'prereq' : null);
+  }, [branch.rootCauseTitle, expandPrereqSignal]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -154,7 +217,14 @@ export function KnowledgeGraph({
   };
 
   return (
-    <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
+    <div
+      id="prerequisite-graph-section"
+      className={`flex scroll-mt-24 flex-col overflow-hidden rounded-xl border bg-white transition-all duration-300 ${
+        highlightSection
+          ? 'border-indigo-500 ring-2 ring-indigo-500/35'
+          : 'border-slate-200'
+      }`}
+    >
       {/* Graph Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
@@ -215,6 +285,83 @@ export function KnowledgeGraph({
             Fit
           </button>
         </div>
+      </div>
+
+      {/* Interactive 4-Node Diagnostic Chain (Click any node for 1-sentence micro-lesson) */}
+      <div
+        aria-label="Diagnostic prerequisite chain"
+        className="border-b border-slate-100 bg-slate-50/80 px-4 py-3"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          {chainNodes.map((cn, idx) => {
+            const expanded = activeChainId === cn.id;
+            const toneClasses =
+              cn.tone === 'emerald'
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-950 hover:border-emerald-400'
+                : cn.tone === 'red'
+                  ? 'border-red-300 bg-red-50 text-red-950 hover:border-red-400'
+                  : cn.tone === 'amber'
+                    ? 'border-amber-300 bg-amber-50 text-amber-950 hover:border-amber-400'
+                    : 'border-slate-200 bg-white text-slate-800 hover:border-indigo-300';
+            return (
+              <React.Fragment key={cn.id}>
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => {
+                    setActiveChainId((prev) => (prev === cn.id ? null : cn.id));
+                    onSelectNode(cn.nodeId);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-all duration-200 focus-visible:outline-2 focus-visible:outline-indigo-700 ${toneClasses} ${
+                    expanded ? 'ring-2 ring-indigo-500/40' : ''
+                  }`}
+                >
+                  {cn.tone === 'emerald' ? (
+                    <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-700" aria-hidden="true" />
+                  ) : cn.tone === 'red' ? (
+                    <Wrench className="h-3 w-3 shrink-0 text-red-700" aria-hidden="true" />
+                  ) : cn.tone === 'amber' ? (
+                    <AlertTriangle className="h-3 w-3 shrink-0 text-amber-700" aria-hidden="true" />
+                  ) : null}
+                  <span>{cn.label}</span>
+                </button>
+                {idx < chainNodes.length - 1 && (
+                  <span
+                    aria-hidden="true"
+                    className={`inline-flex items-center transition-colors duration-300 ${
+                      repaired ? 'chain-link-repaired text-emerald-600' : idx === 1 ? 'text-red-500' : 'text-slate-400'
+                    }`}
+                  >
+                    <ArrowRight className="h-3 w-3 shrink-0" />
+                  </span>
+                )}
+              </React.Fragment>
+            );
+          })}
+        </div>
+
+        {activeChainNode ? (
+          <div
+            role="status"
+            className="mt-2.5 flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs leading-relaxed text-slate-800"
+          >
+            <p>
+              <strong className="font-semibold text-slate-950">{activeChainNode.label}:</strong>{' '}
+              {activeChainNode.microLesson}
+            </p>
+            <button
+              type="button"
+              onClick={() => setActiveChainId(null)}
+              className="shrink-0 text-[11px] font-medium text-indigo-700 hover:text-indigo-900"
+            >
+              Hide
+            </button>
+          </div>
+        ) : (
+          <p className="mt-1.5 text-[11px] text-slate-500">
+            Click any stage node above to expand its 1-sentence micro-lesson.
+          </p>
+        )}
       </div>
 
       {/* Interactive Pan/Zoom Canvas */}
@@ -292,9 +439,16 @@ export function KnowledgeGraph({
                     d={edge.path}
                     fill="none"
                     stroke={strokeColor}
-                    strokeWidth={edge.state === 'resolved' ? 2.5 : 2}
-                    strokeOpacity={edge.state === 'active' ? 0.55 : 0.85}
-                    className={edge.state === 'broken' ? 'edge-flow' : ''}
+                    strokeWidth={edge.state === 'resolved' ? 2.75 : 2}
+                    strokeOpacity={edge.state === 'active' ? 0.55 : 0.9}
+                    className={
+                      edge.state === 'broken'
+                        ? 'edge-flow'
+                        : edge.state === 'resolved'
+                          ? 'edge-repaired-seal'
+                          : ''
+                    }
+                    style={{ transition: 'stroke 450ms ease, stroke-width 300ms ease' }}
                     markerEnd={markerId}
                   />
                   {edge.data.label && (

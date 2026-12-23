@@ -97,6 +97,15 @@ export function normalizeLoadedSession(raw: unknown): DiagnosticSession | null {
       ? (raw.transferProblem as unknown as DiagnosticSession['transferProblem'])
       : undefined,
     transferSolved: Boolean(raw.transferSolved),
+    transferMcqSelectedId:
+      typeof raw.transferMcqSelectedId === 'string' ? raw.transferMcqSelectedId : undefined,
+    parsedLocally: typeof raw.parsedLocally === 'boolean' ? raw.parsedLocally : undefined,
+    userConfidence:
+      typeof raw.userConfidence === 'number' && Number.isFinite(raw.userConfidence)
+        ? Math.max(10, Math.min(100, Math.round(raw.userConfidence)))
+        : undefined,
+    triggeredRuleId:
+      typeof raw.triggeredRuleId === 'string' ? raw.triggeredRuleId.slice(0, 80) : undefined,
     lastTransferText: typeof raw.lastTransferText === 'string' ? raw.lastTransferText : undefined,
     lastTransferFeedback: isRecord(raw.lastTransferFeedback)
       ? (raw.lastTransferFeedback as unknown as DiagnosticSession['lastTransferFeedback'])

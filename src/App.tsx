@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -14,7 +14,6 @@ import type {
   SolutionCheckResult,
   Subject,
   TransferProblem,
-  UploadedImage,
 } from './types';
 import { DEMO_SCAFFOLDING, DEMO_SCENARIOS, findInstantDemoDiagnosis } from './data/demos';
 import { TopNav, type AppView } from './components/TopNav';
@@ -37,6 +36,13 @@ import {
 import { validateDiagnosticInput } from './utils/validation';
 import { getActiveBranch } from './utils/metrics';
 import { loadSessionsSafely, mergeSessions } from './utils/importExport';
+import {
+  DEFAULT_USER_CONFIDENCE,
+  classifyConfidence,
+  resolveTriggeredRuleId,
+} from './utils/calibration';
+import { DiagnosticTraceDrawer } from './components/DiagnosticTraceDrawer';
+import { JudgeWalkthroughStrip } from './components/JudgeWalkthroughStrip';
 
 const STORAGE_SESSIONS_KEY = 'tracemind_sessions_v1';
 const STORAGE_TONE_KEY = 'tracemind_tone_v1';
@@ -67,7 +73,7 @@ function createSessionId(): string {
 }
 
 const LOADING_STAGES = [
-  'Reading your reasoning and any attached photo...',
+  'Reading your question and reasoning...',
   'Tracing prerequisite chain...',
   'Mapping interactive knowledge graph...',
 ];
@@ -83,11 +89,17 @@ export default function App() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string>('');
 
+  // 60s Judge Walkthrough state
+  const [walkthroughActive, setWalkthroughActive] = useState(false);
+  const [walkthroughStep, setWalkthroughStep] = useState<1 | 2 | 3 | 4>(2);
+  const [expandPrereqSignal, setExpandPrereqSignal] = useState(0);
+  const [traceOpenSignal, setTraceOpenSignal] = useState(0);
+
   // Form inputs
   const [subject, setSubject] = useState<Subject>('Physics');
   const [problem, setProblem] = useState('');
   const [attempt, setAttempt] = useState('');
-  const [uploadedImage, setUploadedImage] = useState<UploadedImage | null>(null);
+  const [userConfidence, setUserConfidence] = useState<number>(DEFAULT_USER_CONFIDENCE);
 
   // Loading & feedback states
   const [loading, setLoading] = useState(false);
@@ -150,21 +162,155 @@ export default function App() {
     [],
   );
 
-  const handleLoadDemo = (demo: DemoScenario) => {
-    setSubject(demo.subject);
-    setProblem(demo.problem);
-    setAttempt(demo.attempt);
-    setUploadedImage(null);
-    setClarifyingPrompt(null);
-    setErrorMessage(null);
-    setCanRetry(false);
-    setActiveSessionId(null);
-    setActiveView('workspace');
+  const handleLoadDemo = useCallback(
+    (demo: DemoScenario, confidenceOverride?: number) => {
+      const effectiveConfidence =
+        typeof confidenceOverride === 'number' ? confidenceOverride : userConfidence;
+      setSubject(demo.subject);
+      setProblem(demo.problem);
+      setAttempt(demo.attempt);
+      if (typeof confidenceOverride === 'number') {
+        setUserConfidence(confidenceOverride);
+      }
+      setClarifyingPrompt(null);
+      setErrorMessage(null);
+      setCanRetry(false);
+      setActiveView('workspace');
+
+      const instantDemo = findInstantDemoDiagnosis({
+        subject: demo.subject,
+        problem: demo.problem,
+        attempt: demo.attempt,
+        hasImage: false,
+      });
+      if (instantDemo) {
+        const now = new Date().toISOString();
+        const demoSession: DiagnosticSession = {
+          id: createSessionId(),
+          createdAt: now,
+          updatedAt: now,
+          subject: demo.subject,
+          problem: demo.problem.trim(),
+          attempt: demo.attempt.trim(),
+          hasImageAttachment: false,
+          parsedLocally: true,
+          userConfidence: effectiveConfidence,
+          triggeredRuleId: resolveTriggeredRuleId({
+            subject: demo.subject,
+            problem: demo.problem,
+            attempt: demo.attempt,
+            rootCauseTitle: instantDemo.primary.rootCauseTitle,
+          }),
+          activeBranch: 'primary',
+          diagnosis: instantDemo,
+          repaired: false,
+          solvedIndependently: false,
+          reasoningVerified: false,
+          feynmanAttempts: 0,
+          hintsUsed: 0,
+        };
+        const rootNode =
+          instantDemo.primary.nodes.find((n) => n.role === 'root') ??
+          instantDemo.primary.nodes[0];
+        setSessions((prev) => [demoSession, ...prev]);
+        setActiveSessionId(demoSession.id);
+        setSelectedNodeId(rootNode?.id ?? '');
+        return rootNode?.id ?? '';
+      }
+
+      setActiveSessionId(null);
+      return '';
+    },
+    [userConfidence],
+  );
+
+  const scrollToElement = (id: string, focusId?: string) => {
+    window.setTimeout(() => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      if (focusId) {
+        const focusEl = document.getElementById(focusId);
+        if (focusEl && typeof (focusEl as HTMLElement).focus === 'function') {
+          (focusEl as HTMLElement).focus({ preventScroll: true });
+        }
+      }
+    }, 120);
   };
+
+  const handleLaunchWalkthrough = () => {
+    const flagship = DEMO_SCENARIOS[0];
+    if (!flagship) return;
+    handleLoadDemo(flagship, 90);
+    setWalkthroughActive(true);
+    setWalkthroughStep(2);
+    setExpandPrereqSignal((n) => n + 1);
+    scrollToElement('what-if-slider-section');
+  };
+
+  const handleSelectWalkthroughStep = (step: 1 | 2 | 3 | 4) => {
+    setWalkthroughStep(step);
+    setActiveView('workspace');
+    if (activeBranch) {
+      const rootNode = activeBranch.nodes.find((n) => n.role === 'root') ?? activeBranch.nodes[0];
+      if (rootNode && selectedNodeId !== rootNode.id) {
+        setSelectedNodeId(rootNode.id);
+      }
+    }
+    if (step === 1) {
+      setExpandPrereqSignal((n) => n + 1);
+      scrollToElement('prerequisite-graph-section');
+    } else if (step === 2) {
+      scrollToElement('what-if-slider-section');
+    } else if (step === 3) {
+      scrollToElement('feynman-check-section', 'feynman-input');
+    } else if (step === 4) {
+      setTraceOpenSignal((n) => n + 1);
+      scrollToElement('diagnostic-trace-section');
+    }
+  };
+
+  const handleOpenHeatmap = () => {
+    setActiveView('impact');
+    scrollToElement('confidence-accuracy-heatmap');
+  };
+
+  // Global keyboard-first "Speed Run" shortcuts: [1], [2], [3] launch sample scenarios when not typing
+  const loadDemoRef = useRef(handleLoadDemo);
+  useEffect(() => {
+    loadDemoRef.current = handleLoadDemo;
+  }, [handleLoadDemo]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable
+        ) {
+          return;
+        }
+      }
+      const idx = e.key === '1' ? 0 : e.key === '2' ? 1 : e.key === '3' ? 2 : -1;
+      if (idx >= 0 && DEMO_SCENARIOS[idx]) {
+        e.preventDefault();
+        loadDemoRef.current(DEMO_SCENARIOS[idx]);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const handleNewDiagnosis = () => {
     setActiveSessionId(null);
     setSelectedNodeId('');
+    setWalkthroughActive(false);
     setClarifyingPrompt(null);
     setErrorMessage(null);
     setCanRetry(false);
@@ -176,7 +322,7 @@ export default function App() {
     setErrorMessage(null);
     setCanRetry(false);
 
-    const validation = validateDiagnosticInput(problem, attempt, Boolean(uploadedImage));
+    const validation = validateDiagnosticInput(problem, attempt, false);
     if (!validation.valid) {
       setClarifyingPrompt(
         validation.clarifyingPrompt ??
@@ -190,7 +336,7 @@ export default function App() {
       subject,
       problem,
       attempt,
-      hasImage: Boolean(uploadedImage),
+      hasImage: false,
     });
     if (instantDemo) {
       const now = new Date().toISOString();
@@ -202,6 +348,14 @@ export default function App() {
         problem: problem.trim(),
         attempt: attempt.trim(),
         hasImageAttachment: false,
+        parsedLocally: true,
+        userConfidence,
+        triggeredRuleId: resolveTriggeredRuleId({
+          subject,
+          problem,
+          attempt,
+          rootCauseTitle: instantDemo.primary.rootCauseTitle,
+        }),
         activeBranch: 'primary',
         diagnosis: instantDemo,
         repaired: false,
@@ -234,12 +388,9 @@ export default function App() {
         problem: problem.trim(),
         attempt: attempt.trim(),
         tone,
-        image: uploadedImage
-          ? { mimeType: uploadedImage.mimeType, base64: uploadedImage.base64 }
-          : null,
+        image: null,
       });
 
-      // Only consume a session check after a successful HTTP 200 response.
       aiGuard.consumeCall();
 
       if (!result.isValidProblem) {
@@ -278,11 +429,17 @@ export default function App() {
         createdAt: now,
         updatedAt: now,
         subject,
-        problem:
-          problem.trim() ||
-          `Photo upload: ${uploadedImage?.name ?? 'Handwritten / textbook problem'}`,
-        attempt: attempt.trim() || 'Submitted via attached photo.',
-        hasImageAttachment: Boolean(uploadedImage),
+        problem: problem.trim(),
+        attempt: attempt.trim(),
+        hasImageAttachment: false,
+        parsedLocally: true,
+        userConfidence,
+        triggeredRuleId: resolveTriggeredRuleId({
+          subject,
+          problem,
+          attempt,
+          rootCauseTitle: result.primary.rootCauseTitle,
+        }),
         activeBranch: 'primary',
         diagnosis: result,
         repaired: false,
@@ -455,22 +612,16 @@ export default function App() {
     if (!activeSession || !activeBranch) {
       throw new Error('No active diagnostic session.');
     }
-    const blockReason = aiGuard.getBlockReason();
-    if (blockReason) {
-      throw new Error(blockReason);
-    }
 
     const rootNode =
       activeBranch.nodes.find((n) => n.role === 'root') ?? activeBranch.nodes[0];
 
-    aiGuard.startCooldown();
     const transfer = await generateTransferProblem({
       subject: activeSession.subject,
       problem: activeSession.problem,
       rootTitle: rootNode.title,
       rootSummary: rootNode.summary,
     });
-    aiGuard.consumeCall();
 
     updateSession(activeSession.id, (s) => ({
       ...s,
@@ -548,11 +699,28 @@ export default function App() {
     }
   };
 
+  const handlePassTransferMcq = (optionId: string) => {
+    if (!activeSession) return;
+    updateSession(activeSession.id, (s) => ({
+      ...s,
+      transferSolved: true,
+      transferMcqSelectedId: optionId,
+      updatedAt: new Date().toISOString(),
+    }));
+    setToastMessage('Transfer challenge passed! Mastery verified in a new context.');
+  };
+
   const handleClearAll = () => {
     setSessions([]);
     setActiveSessionId(null);
     setSelectedNodeId('');
-    setToastMessage('Local diagnostic history cleared.');
+    setWalkthroughActive(false);
+    try {
+      localStorage.removeItem(STORAGE_SESSIONS_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    setToastMessage('Demo data reset — stats cleared cleanly.');
   };
 
   return (
@@ -561,10 +729,15 @@ export default function App() {
         activeView={activeView}
         onNavigate={setActiveView}
         onNewDiagnosis={handleNewDiagnosis}
+        onLaunchWalkthrough={handleLaunchWalkthrough}
         sessionCount={sessions.length}
       />
 
-      <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-4 sm:px-6 sm:py-5 lg:px-8">
+      <main
+        className={`mx-auto w-full max-w-[1440px] flex-1 px-4 py-4 sm:px-6 sm:py-5 lg:px-8 ${
+          walkthroughActive && activeView === 'workspace' && activeSession ? 'pb-36' : ''
+        }`}
+      >
         {/* Workspace Sub-Toolbar: Tagline + Adaptive Tone Selector */}
         {activeView === 'workspace' && (
           <div className="mb-5 flex flex-col justify-between gap-3 border-b border-slate-200/80 pb-4 md:flex-row md:items-center">
@@ -592,7 +765,6 @@ export default function App() {
             subject={subject}
             problem={problem}
             attempt={attempt}
-            uploadedImage={uploadedImage}
             loading={loading}
             loadingStage={LOADING_STAGES[loadingStageIdx]}
             clarifyingPrompt={clarifyingPrompt}
@@ -600,8 +772,8 @@ export default function App() {
             canRetry={canRetry}
             cooldownSecondsLeft={aiGuard.cooldownSecondsLeft}
             limitReached={aiGuard.quota.limitReached}
-            remainingCalls={aiGuard.quota.remaining}
-            callCap={aiGuard.quota.cap}
+            userConfidence={userConfidence}
+            onUserConfidenceChange={setUserConfidence}
             onSubjectChange={setSubject}
             onProblemChange={(val) => {
               setProblem(val);
@@ -609,10 +781,6 @@ export default function App() {
             }}
             onAttemptChange={(val) => {
               setAttempt(val);
-              if (clarifyingPrompt) setClarifyingPrompt(null);
-            }}
-            onImageChange={(img) => {
-              setUploadedImage(img);
               if (clarifyingPrompt) setClarifyingPrompt(null);
             }}
             onLoadDemo={handleLoadDemo}
@@ -674,6 +842,23 @@ export default function App() {
                         </>
                       )}
                     </span>
+                    <span className="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
+                      Parsed Locally • Zero-Spoiler Engine
+                    </span>
+                    {activeSession.repaired && (() => {
+                      const cal = classifyConfidence(activeSession.userConfidence);
+                      return (
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                            cal.isBlindspot
+                              ? 'border-amber-300 bg-amber-50 text-amber-900'
+                              : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                          }`}
+                        >
+                          {cal.label}
+                        </span>
+                      );
+                    })()}
                   </div>
 
                   <p className="mt-2 max-w-[78ch] text-sm leading-relaxed text-slate-800">
@@ -695,6 +880,13 @@ export default function App() {
                   </button>
                 </div>
               </div>
+
+              <DiagnosticTraceDrawer
+                session={activeSession}
+                branch={activeBranch}
+                tone={tone}
+                openSignal={traceOpenSignal}
+              />
             </section>
 
             {/* Split-Screen: Graph on Left, Repair Drawer on Right */}
@@ -705,6 +897,8 @@ export default function App() {
                 solvedIndependently={activeSession.solvedIndependently}
                 selectedNodeId={selectedNode.id}
                 onSelectNode={setSelectedNodeId}
+                expandPrereqSignal={expandPrereqSignal}
+                highlightSection={walkthroughActive && walkthroughStep === 1}
               />
 
               <RepairDrawer
@@ -720,6 +914,17 @@ export default function App() {
                 onVerifySolution={handleVerifySolution}
                 onGenerateTransfer={handleGenerateTransfer}
                 onVerifyTransfer={handleVerifyTransfer}
+                onPassTransferMcq={handlePassTransferMcq}
+                onNotify={setToastMessage}
+                walkthroughHighlight={
+                  walkthroughActive
+                    ? walkthroughStep === 2
+                      ? 'slider'
+                      : walkthroughStep === 3
+                        ? 'feynman'
+                        : null
+                    : null
+                }
               />
             </div>
           </div>
@@ -742,6 +947,7 @@ export default function App() {
             sessions={sessions}
             onOpenSession={handleOpenSession}
             onDeleteSession={handleDeleteSession}
+            onClearAll={handleClearAll}
             onStartNew={handleNewDiagnosis}
           />
         )}
@@ -750,15 +956,19 @@ export default function App() {
       <footer className="mt-auto border-t border-slate-200/80 bg-white py-4">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-4 text-xs text-slate-500 sm:px-6 lg:px-8">
           <span>TraceMind · Misconception &amp; Prerequisite Diagnostic Engine</span>
-          <span>
-            SLAY HACKS 2026 ·{' '}
-            <span className="font-mono tabular-nums">
-              {aiGuard.quota.remaining}/{aiGuard.quota.cap}
-            </span>{' '}
-            AI checks left
-          </span>
+          <span>SLAY HACKS 2026 · Instant local diagnosis • Zero spoilers</span>
         </div>
       </footer>
+
+      {walkthroughActive && activeView === 'workspace' && activeSession && (
+        <JudgeWalkthroughStrip
+          activeStep={walkthroughStep}
+          repaired={activeSession.repaired}
+          onSelectStep={handleSelectWalkthroughStep}
+          onOpenHeatmap={handleOpenHeatmap}
+          onDismiss={() => setWalkthroughActive(false)}
+        />
+      )}
 
       <Toast message={toastMessage} onDismiss={() => setToastMessage(null)} />
     </div>

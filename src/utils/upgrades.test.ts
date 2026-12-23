@@ -16,7 +16,8 @@ import {
   estimateBase64Bytes,
   toJpegFilename,
 } from './imageCompression';
-import { DEMO_SCENARIOS, DEMO_SCAFFOLDING, findInstantDemoDiagnosis } from '../data/demos';
+import { DEMO_DIAGNOSES, DEMO_SCENARIOS, DEMO_SCAFFOLDING, findInstantDemoDiagnosis } from '../data/demos';
+import { getSocraticRepairFlow } from '../data/socraticCheckpoints';
 import {
   diagnoseLocally,
   generateTransferLocally,
@@ -405,7 +406,7 @@ test('localDiagnosticEngine handles frontend-only diagnosis, Feynman checks, mas
     hasImage: true,
   });
   assert.equal(photoDiag.isValidProblem, true);
-  assert.match(photoDiag.primary.diagnosisSummary, /frontend-only/i);
+  assert.match(photoDiag.primary.diagnosisSummary, /client-side/i);
 
   // Feynman stuck intent triggers supportive break-down instead of error/failure
   const stuckRes = verifyFeynmanLocally({
@@ -478,3 +479,282 @@ test('localDiagnosticEngine handles frontend-only diagnosis, Feynman checks, mas
   });
   assert.equal(transfer.title, 'Pack & Unpack Distribution');
 });
+
+test('all Socratic checkpoints and correct plain-word rule choices pass anti-parroting across tones', () => {
+  for (const demo of DEMO_SCENARIOS) {
+    const diag = DEMO_DIAGNOSES[demo.id];
+    for (const branchKey of ['primary', 'alternative'] as const) {
+      const branch = diag[branchKey];
+      const root = branch.nodes.find((n) => n.role === 'root')!;
+      const flow = getSocraticRepairFlow(demo.subject, root.title);
+
+      assert.ok(flow.commonTrap.length > 15);
+      assert.equal(flow.checkpoints.length, 2);
+      for (const cp of flow.checkpoints) {
+        assert.equal(cp.options.filter((o) => o.isCorrect).length, 1);
+        for (const tone of ['mentor', 'visual', 'coach'] as const) {
+          assert.ok(cp.prompt[tone].length > 15);
+        }
+      }
+
+      const correctRules = flow.ruleChoices.filter((r) => r.isCorrect);
+      assert.equal(correctRules.length, 1);
+      for (const tone of ['mentor', 'visual', 'coach'] as const) {
+        const res = verifyFeynmanLocally({
+          tone,
+          rootTitle: root.title,
+          microConceptText: root.microConcept![tone],
+          stuckFollowUp: root.stuckFollowUp,
+          explanation: correctRules[0].label,
+        });
+        assert.equal(
+          res.parroted,
+          false,
+          `Rule choice parroted microConcept for ${demo.id}/${branchKey}/${tone}`,
+        );
+        assert.equal(
+          res.understood,
+          true,
+          `Rule choice failed Feynman check for ${demo.id}/${branchKey}/${tone}`,
+        );
+      }
+    }
+  }
+
+  // Also test Math distributive flow
+  const mathDiag = diagnoseLocally({
+    subject: 'Math',
+    problem: 'Simplify 2(3x + 4)',
+    attempt: 'I got 6x + 4',
+    hasImage: false,
+  });
+  const mathRoot = mathDiag.primary.nodes.find((n) => n.role === 'root')!;
+  const mathFlow = getSocraticRepairFlow('Math', mathRoot.title);
+  const mathRule = mathFlow.ruleChoices.find((r) => r.isCorrect)!;
+  for (const tone of ['mentor', 'visual', 'coach'] as const) {
+    const res = verifyFeynmanLocally({
+      tone,
+      rootTitle: mathRoot.title,
+      microConceptText: mathRoot.microConcept![tone],
+      explanation: mathRule.label,
+    });
+    assert.equal(res.understood, true);
+    assert.equal(res.parroted, false);
+  }
+});
+
+test('local misconception parser covers all requested topics, Feynman rejects copies/vague replies/missing keywords, and transfer MCQ + repair card work', async () => {
+  const { getTransferMcq } = await import('../data/transferMcq');
+  const { formatRepairCardMarkdown } = await import('./exportRepairCard');
+
+  const cases: { subject: 'Physics' | 'Computer Science' | 'Math' | 'Biology'; problem: string; attempt: string; expectedRoot: RegExp }[] = [
+    { subject: 'Physics', problem: 'Same net force pushes a light cart and heavy mass.', attempt: 'Heavy mass accelerates faster.', expectedRoot: /Force vs\. Mass/i },
+    { subject: 'Computer Science', problem: 'Why does my while loop run forever?', attempt: 'I thought the loop stops by itself.', expectedRoot: /Loop Progress/i },
+    { subject: 'Math', problem: 'Find the derivative when height crosses zero.', attempt: 'Derivative must be zero there.', expectedRoot: /Derivative as Instantaneous Slope/i },
+    { subject: 'Math', problem: 'After 5 heads on a fair coin, what is the probability of tails?', attempt: 'Tails is overdue now.', expectedRoot: /Independent Events/i },
+    { subject: 'Biology', problem: 'What happens to photosynthesis in total darkness?', attempt: 'Glucose doubles because CO2 is high.', expectedRoot: /Photosynthesis/i },
+    { subject: 'Biology', problem: 'How many chromosomes are in each cell after mitosis?', attempt: 'It halves to 23.', expectedRoot: /Mitosis/i },
+  ];
+
+  for (const c of cases) {
+    const diag = diagnoseLocally({ subject: c.subject, problem: c.problem, attempt: c.attempt, hasImage: false });
+    assert.equal(diag.isValidProblem, true);
+    assert.match(diag.primary.rootCauseTitle, c.expectedRoot);
+    const mcq = getTransferMcq(c.subject, diag.primary.rootCauseTitle, c.problem);
+    assert.equal(mcq.options.filter((o) => o.isCorrect).length, 1);
+    assert.ok(mcq.oneSentenceRule.length > 20);
+  }
+
+  // Feynman rejects vague "ok" and "idk"
+  for (const vague of ['ok', 'idk', 'okay']) {
+    const res = verifyFeynmanLocally({
+      tone: 'coach',
+      rootTitle: 'Velocity vs. Acceleration',
+      microConceptText: 'Velocity is motion right now; acceleration is change in velocity.',
+      explanation: vague,
+    });
+    assert.equal(res.understood, false);
+    assert.equal(res.isStuck, true);
+  }
+
+  // Feynman rejects copy-pasting the original question
+  const origQuestion = 'A ball is thrown straight upward at 15 m/s from ground level and we ignore air resistance.';
+  const copiedQ = verifyFeynmanLocally({
+    tone: 'mentor',
+    problem: origQuestion,
+    rootTitle: 'Velocity vs. Acceleration',
+    microConceptText: 'Gravity acts continuously even when instantaneous velocity hits zero.',
+    explanation: origQuestion,
+  });
+  assert.equal(copiedQ.understood, false);
+  assert.equal(copiedQ.parroted, true);
+
+  // Feynman rejects 6+ words with NO relevant concept keyword
+  const offTopic = verifyFeynmanLocally({
+    tone: 'visual',
+    rootTitle: 'Velocity vs. Acceleration',
+    microConceptText: 'Gravity acts continuously even when instantaneous velocity hits zero.',
+    explanation: 'Pizza tastes wonderful whenever friends gather together on Friday evenings.',
+  });
+  assert.equal(offTopic.understood, false);
+  assert.equal(offTopic.parroted, false);
+
+  // Markdown export includes all 3 required sections
+  const md = formatRepairCardMarkdown({
+    subject: 'Physics',
+    title: 'Velocity vs. Acceleration',
+    brokenPrerequisite: 'Conflated zero velocity with zero acceleration.',
+    oneSentenceRule: 'Momentary zero velocity does not mean zero acceleration when gravity keeps acting.',
+    transferQuestion: 'What is acceleration at the peak on the Moon?',
+    transferContext: 'Lunar Rock Toss',
+    studentRule: 'Gravity keeps tugging downward nonstop even when speed pauses.',
+    repairedAtLabel: 'Dec 23, 2026',
+    confidenceScore: 94,
+  });
+  assert.match(md, /## The Broken Prerequisite/);
+  assert.match(md, /## The 1-Sentence Rule/);
+  assert.match(md, /## The Transfer Question/);
+});
+
+test('calibration helpers classify Blindspot vs Gap, resolve rule IDs, compute ball kinematics, and format trace status', async () => {
+  const {
+    classifyConfidence,
+    computeBallKinematics,
+    formatAntiParrotStatus,
+    resolveTriggeredRuleId,
+  } = await import('./calibration');
+
+  const blindspot = classifyConfidence(70);
+  assert.equal(blindspot.isBlindspot, true);
+  assert.equal(blindspot.shortKind, 'Blindspot');
+  assert.equal(blindspot.label, 'Critical Blindspot Repaired');
+
+  const highBlindspot = classifyConfidence(95);
+  assert.equal(highBlindspot.isBlindspot, true);
+
+  const gap = classifyConfidence(65);
+  assert.equal(gap.isBlindspot, false);
+  assert.equal(gap.shortKind, 'Gap');
+  assert.equal(gap.label, 'Concept Gap Filled');
+
+  assert.equal(
+    resolveTriggeredRuleId({
+      subject: 'Physics',
+      problem: 'A ball is thrown straight upward at 15 m/s.',
+      attempt: 'Acceleration at the peak is 0.',
+    }),
+    'kinematics_peak_v0',
+  );
+  assert.equal(
+    resolveTriggeredRuleId({
+      subject: 'Computer Science',
+      problem: 'Recursive factorial crashes with RecursionError',
+      attempt: 'Missing base case',
+    }),
+    'recursion_base_case',
+  );
+  assert.equal(
+    resolveTriggeredRuleId({
+      subject: 'Economics',
+      problem: 'Frost cuts coffee supply and raises price.',
+      attempt: 'Demand curve shifts left.',
+    }),
+    'economics_shift_vs_movement',
+  );
+  assert.equal(
+    resolveTriggeredRuleId({
+      subject: 'Biology',
+      problem: 'What happens to photosynthesis in darkness?',
+      attempt: 'Sugar doubles.',
+    }),
+    'custom_keyword_match',
+  );
+
+  const start = computeBallKinematics(0);
+  assert.equal(start.velocity, 15);
+  assert.equal(start.acceleration, -9.8);
+  assert.equal(start.phase, 'Rising');
+
+  const peak = computeBallKinematics(1.5);
+  assert.equal(peak.velocity, 0.3);
+  assert.equal(peak.acceleration, -9.8);
+  assert.equal(peak.phase, 'At Peak');
+
+  const falling = computeBallKinematics(3.0);
+  assert.equal(falling.velocity, -14.4);
+  assert.equal(falling.acceleration, -9.8);
+  assert.equal(falling.phase, 'Falling');
+
+  assert.match(formatAntiParrotStatus(undefined), /Standby/i);
+  assert.match(formatAntiParrotStatus({ isStuck: true }), /Blocked/i);
+  assert.match(formatAntiParrotStatus({ parroted: true, overlapPercent: 82 }), /82%/);
+  assert.match(formatAntiParrotStatus({ understood: true }), /Passed/i);
+});
+
+test('confidence-vs-accuracy matrix classifies all 4 quadrants and diagnostic report JSON contains all required keys', async () => {
+  const {
+    buildDiagnosticReportPayload,
+    computeConfidenceAccuracyMatrix,
+    formatDiagnosticReportFilename,
+  } = await import('./heatmap');
+
+  const baseDiag = DEMO_DIAGNOSES['physics-kinematics'];
+  const makeSession = (
+    id: string,
+    userConfidence: number,
+    transferSolved: boolean,
+  ): DiagnosticSession => ({
+    id,
+    createdAt: '2026-12-23T12:00:00.000Z',
+    updatedAt: '2026-12-23T12:05:00.000Z',
+    subject: 'Physics',
+    problem: 'Ball thrown straight upward at 15 m/s.',
+    attempt: 'Acceleration is 0 at the peak.',
+    activeBranch: 'primary',
+    diagnosis: baseDiag,
+    repaired: true,
+    solvedIndependently: false,
+    feynmanAttempts: 1,
+    hintsUsed: 0,
+    userConfidence,
+    triggeredRuleId: 'kinematics_peak_v0',
+    lastFeynmanText: 'Gravity keeps pulling downward nonstop even when velocity pauses.',
+    transferSolved,
+  });
+
+  const sessions = [
+    makeSession('s1', 90, false), // Critical Blindspot
+    makeSession('s2', 50, false), // Concept Gap
+    makeSession('s3', 85, true), // Verified Mastery
+    makeSession('s4', 40, true), // Lucky Guess
+  ];
+
+  const matrix = computeConfidenceAccuracyMatrix(sessions);
+  assert.equal(matrix.total, 4);
+  assert.equal(matrix.criticalBlindspots.length, 1);
+  assert.equal(matrix.conceptGaps.length, 1);
+  assert.equal(matrix.verifiedMastery.length, 1);
+  assert.equal(matrix.luckyGuesses.length, 1);
+  assert.equal(matrix.criticalBlindspots[0].id, 's1');
+  assert.equal(matrix.conceptGaps[0].id, 's2');
+  assert.equal(matrix.verifiedMastery[0].id, 's3');
+  assert.equal(matrix.luckyGuesses[0].id, 's4');
+
+  const report = buildDiagnosticReportPayload(sessions[2], baseDiag.primary, 'coach');
+  assert.equal(report.timestamp, '2026-12-23T12:05:00.000Z');
+  assert.equal(report.subject, 'Physics');
+  assert.equal(report.ruleId, 'kinematics_peak_v0');
+  assert.equal(report.confidenceScore, 85);
+  assert.equal(report.classification, 'Critical Blindspot');
+  assert.equal(report.brokenPrerequisite, 'Velocity vs. Acceleration');
+  assert.match(report.feynmanExplanation, /Gravity keeps pulling/);
+  assert.equal(report.transferPassed, true);
+  assert.equal(report.coachingTone, 'Direct Coach');
+
+  assert.equal(
+    formatDiagnosticReportFilename('Physics', 'kinematics_peak_v0'),
+    'tracemind-report-physics-kinematics_peak_v0.json',
+  );
+});
+
+

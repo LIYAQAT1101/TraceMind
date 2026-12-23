@@ -58,9 +58,72 @@
   animation: dashFlow 1.4s linear infinite;
 }
 
+@keyframes edgeSealGreen {
+  0% {
+    stroke: #dc2626;
+    stroke-dashoffset: 24;
+    opacity: 0.7;
+  }
+  100% {
+    stroke: #059669;
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+.edge-repaired-seal {
+  stroke-dasharray: none;
+  animation: edgeSealGreen 650ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes chainLinkFill {
+  from {
+    transform: scaleX(0);
+    opacity: 0.35;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+.chain-link-repaired {
+  transform-origin: left center;
+  animation: chainLinkFill 500ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.print-only-card {
+  display: none;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+  }
+
+  header,
+  footer,
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-card {
+    display: block !important;
+    margin: 0 auto !important;
+    max-width: 680px !important;
+    border: 2px solid #312e81 !important;
+    border-radius: 16px !important;
+    padding: 32px !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .root-pulse-ring,
-  .edge-flow {
+  .edge-flow,
+  .edge-repaired-seal,
+  .chain-link-repaired {
     animation: none;
   }
 }

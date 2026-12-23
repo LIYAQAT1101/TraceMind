@@ -16,6 +16,7 @@ export function computeImpactMetrics(sessions: DiagnosticSession[]): ImpactMetri
   const totalDiagnosed = sessions.length;
   const totalRepaired = sessions.filter((s) => s.repaired).length;
   const totalSolvedIndependently = sessions.filter((s) => s.solvedIndependently).length;
+  const totalTransferPassed = sessions.filter((s) => Boolean(s.transferSolved)).length;
 
   const repairRatePercent =
     totalDiagnosed === 0 ? 0 : Math.round((totalRepaired / totalDiagnosed) * 100);
@@ -83,6 +84,8 @@ export function computeImpactMetrics(sessions: DiagnosticSession[]): ImpactMetri
     totalDiagnosed,
     totalRepaired,
     totalSolvedIndependently,
+    totalTransferPassed,
+    subjectsDiagnosed: subjectBreakdown.length,
     repairRatePercent,
     independentSolveRatePercent,
     avgConfidence,

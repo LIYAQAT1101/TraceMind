@@ -32,7 +32,11 @@ import {
   PARROT_ALERT_MESSAGE,
   STUCK_CARD_TITLE,
 } from '../utils/parroting';
+import { getSocraticRepairFlow, getTonePrompt } from '../data/socraticCheckpoints';
+import { getTransferMcq } from '../data/transferMcq';
 import { SpeakButton } from './SpeakButton';
+import { StudyRepairCard } from './StudyRepairCard';
+import { KinematicsWhatIfSlider } from './KinematicsWhatIfSlider';
 
 interface RepairDrawerProps {
   session: DiagnosticSession;
@@ -52,6 +56,9 @@ interface RepairDrawerProps {
   onVerifySolution: (solution: string) => Promise<SolutionCheckResult>;
   onGenerateTransfer: () => Promise<TransferProblem>;
   onVerifyTransfer: (solution: string) => Promise<SolutionCheckResult>;
+  onPassTransferMcq: (optionId: string) => void;
+  onNotify?: (message: string) => void;
+  walkthroughHighlight?: 'slider' | 'feynman' | null;
 }
 
 export function RepairDrawer({
@@ -67,6 +74,9 @@ export function RepairDrawer({
   onVerifySolution,
   onGenerateTransfer,
   onVerifyTransfer,
+  onPassTransferMcq,
+  onNotify,
+  walkthroughHighlight = null,
 }: RepairDrawerProps) {
   const rootNode = branch.nodes.find((n) => n.role === 'root') ?? branch.nodes[0];
   const targetNode =
@@ -89,6 +99,23 @@ export function RepairDrawer({
   const [lastAction, setLastAction] = useState<
     'feynman' | 'solution' | 'transfer-gen' | 'transfer-check' | null
   >(null);
+  const [activeCheckpointIdx, setActiveCheckpointIdx] = useState(0);
+  const [completedCheckpointIds, setCompletedCheckpointIds] = useState<string[]>([]);
+  const [checkpointFeedback, setCheckpointFeedback] = useState<{
+    optionId: string;
+    isCorrect: boolean;
+    message: string;
+  } | null>(null);
+  const [ruleChoiceFeedback, setRuleChoiceFeedback] = useState<{
+    choiceId: string;
+    isCorrect: boolean;
+    message: string;
+  } | null>(null);
+  const [mcqFeedback, setMcqFeedback] = useState<{
+    optionId: string;
+    isCorrect: boolean;
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     setFeynmanText(session.lastFeynmanText ?? '');
@@ -101,6 +128,11 @@ export function RepairDrawer({
     setStuckCoaching(null);
     setLocalError(null);
     setApiError(null);
+    setActiveCheckpointIdx(0);
+    setCompletedCheckpointIds([]);
+    setCheckpointFeedback(null);
+    setRuleChoiceFeedback(null);
+    setMcqFeedback(null);
   }, [session.id, session.activeBranch]);
 
   useEffect(() => {
@@ -110,6 +142,7 @@ export function RepairDrawer({
     setStuckCoaching(null);
     setLocalError(null);
     setApiError(null);
+    setRuleChoiceFeedback(null);
   }, [selectedNode.id]);
 
   const toneLabel = TONE_OPTIONS.find((t) => t.id === tone)?.label ?? 'Encouraging Mentor';
@@ -175,7 +208,21 @@ export function RepairDrawer({
     const microConceptText = selectedNode.microConcept?.[tone] ?? selectedNode.summary;
     const tryThisAngleText = selectedNode.tryThisAngle?.[tone];
 
-    // 2. Client-side anti-parroting check strictly anchored to Step 1 Micro-Concept (NOT Try this angle)
+    // 2. Client-side anti-parroting check anchored to Step 1 Micro-Concept and Original Question
+    const questionCopy = detectParroting(feynmanText, session.problem, 0.72);
+    if (questionCopy.isParroting && session.problem.trim().length > 15) {
+      setParrotAlert({
+        message:
+          tone === 'coach'
+            ? 'Copied from the question prompt. Rephrase the underlying rule in your own words.'
+            : tone === 'visual'
+              ? 'That echoes the question itself — step back and picture the hidden rule in a brand-new sentence.'
+              : 'Looks like that was copied from the original question! Try explaining the core rule in your own everyday words.',
+        overlapPercent: Math.round(questionCopy.overlapRatio * 100),
+      });
+      return;
+    }
+
     const parrotCheck = detectParroting(feynmanText, microConceptText);
     if (parrotCheck.isParroting) {
       setParrotAlert({
@@ -284,7 +331,7 @@ export function RepairDrawer({
     else if (lastAction === 'transfer-check') handleSubmitTransfer();
   };
 
-  // --- Root Node: 60-Second Micro-Repair & Feynman Check ---
+  // --- Root Node: 60-Second Adaptive Socratic Repair + Feynman Check ---
   if (selectedNode.role === 'root') {
     const microConceptText =
       selectedNode.microConcept?.[tone] ?? selectedNode.summary;
@@ -294,6 +341,58 @@ export function RepairDrawer({
     const sentenceStarterText = selectedNode.sentenceStarter?.[tone];
     const hasQuickHintPanel = Boolean(quickHintText || sentenceStarterText);
     const latestFeedback = session.lastFeynmanFeedback;
+    const socraticFlow = getSocraticRepairFlow(session.subject, selectedNode.title);
+    const currentCheckpoint = socraticFlow.checkpoints[activeCheckpointIdx];
+    const allCheckpointsDone = socraticFlow.checkpoints.every((cp) =>
+      completedCheckpointIds.includes(cp.id),
+    );
+
+    const handlePickCheckpointOption = (optionId: string, isCorrect: boolean, feedback: string) => {
+      setCheckpointFeedback({ optionId, isCorrect, message: feedback });
+      if (isCorrect && currentCheckpoint) {
+        setCompletedCheckpointIds((prev) =>
+          prev.includes(currentCheckpoint.id) ? prev : [...prev, currentCheckpoint.id],
+        );
+      }
+    };
+
+    const handleNextCheckpoint = () => {
+      setCheckpointFeedback(null);
+      if (activeCheckpointIdx < socraticFlow.checkpoints.length - 1) {
+        setActiveCheckpointIdx((i) => i + 1);
+      }
+    };
+
+    const handlePickRuleChoice = async (
+      choiceId: string,
+      label: string,
+      isCorrect: boolean,
+      feedback: string,
+    ) => {
+      setLocalError(null);
+      setApiError(null);
+      setParrotAlert(null);
+      setStuckCoaching(null);
+      setRuleChoiceFeedback({ choiceId, isCorrect, message: feedback });
+      if (!isCorrect) return;
+
+      setFeynmanText(label);
+      setSubmitting(true);
+      try {
+        await onVerifyFeynman(
+          label,
+          microConceptText,
+          tryThisAngleText,
+          selectedNode.stuckFollowUp,
+        );
+      } catch (err) {
+        setApiError(
+          err instanceof Error ? err.message : 'Could not verify your rule selection. Please retry.',
+        );
+      } finally {
+        setSubmitting(false);
+      }
+    };
 
     return (
       <aside
@@ -324,10 +423,14 @@ export function RepairDrawer({
           <h3 className="font-display mt-1.5 text-xl font-semibold leading-snug text-slate-950">
             {selectedNode.title}
           </h3>
-          {session.repaired && (
+          {session.repaired ? (
             <p className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-900">
               <CalendarClock className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
               Next Review: In 24h (Spaced Repetition)
+            </p>
+          ) : (
+            <p className="mt-2 rounded-md border border-amber-200/80 bg-amber-50/70 px-2.5 py-1.5 text-xs leading-snug text-amber-950">
+              <strong className="font-semibold">Common trap:</strong> {socraticFlow.commonTrap}
             </p>
           )}
         </div>
@@ -346,14 +449,129 @@ export function RepairDrawer({
             </p>
           </div>
 
+          {session.subject === 'Physics' &&
+            (/velocity.*acceleration|gravity/i.test(selectedNode.title) ||
+              /ball.*peak|15\s*m\/s/i.test(session.problem)) && (
+              <KinematicsWhatIfSlider highlighted={walkthroughHighlight === 'slider'} />
+            )}
+
           <hr className="border-slate-100" />
 
-          {/* Step 2: Feynman Check + Upfront Try This Angle + Anti-Parroting */}
+          {/* Step 2: Tone-Adaptive Clickable Socratic Checkpoints */}
           <div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-slate-500">
+                Step 2 · Socratic Checkpoints
+              </p>
+              <span className="font-mono text-[11px] font-medium text-slate-500 tabular-nums">
+                {allCheckpointsDone || session.repaired
+                  ? `${socraticFlow.checkpoints.length}/${socraticFlow.checkpoints.length} cleared`
+                  : `${activeCheckpointIdx + 1}/${socraticFlow.checkpoints.length}`}
+              </span>
+            </div>
+
+            {allCheckpointsDone || session.repaired ? (
+              <div className="mt-2 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-900">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                <span>
+                  All Socratic checkpoints cleared! Lock it in below with your own-words Feynman
+                  Check.
+                </span>
+              </div>
+            ) : currentCheckpoint ? (
+              <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                <div className="mb-2 flex items-center gap-1.5">
+                  {socraticFlow.checkpoints.map((cp, idx) => {
+                    const done = completedCheckpointIds.includes(cp.id);
+                    const active = idx === activeCheckpointIdx;
+                    return (
+                      <button
+                        key={cp.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveCheckpointIdx(idx);
+                          setCheckpointFeedback(null);
+                        }}
+                        className={`h-1.5 flex-1 rounded-full transition-colors ${
+                          done
+                            ? 'bg-emerald-500'
+                            : active
+                              ? 'bg-indigo-600'
+                              : 'bg-slate-200'
+                        }`}
+                        aria-label={`Socratic checkpoint ${idx + 1}${done ? ' completed' : ''}`}
+                      />
+                    );
+                  })}
+                </div>
+                <p className="text-xs font-medium leading-relaxed text-slate-900 sm:text-[13px]">
+                  {getTonePrompt(currentCheckpoint.prompt, tone)}
+                </p>
+                <div className="mt-2.5 space-y-1.5">
+                  {currentCheckpoint.options.map((opt) => {
+                    const picked = checkpointFeedback?.optionId === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          handlePickCheckpointOption(opt.id, opt.isCorrect, opt.feedback)
+                        }
+                        className={`w-full rounded-lg border px-3 py-2 text-left text-xs leading-snug transition-colors focus-visible:outline-2 focus-visible:outline-indigo-700 ${
+                          picked
+                            ? opt.isCorrect
+                              ? 'border-emerald-500 bg-emerald-50 font-semibold text-emerald-950'
+                              : 'border-amber-400 bg-amber-50 text-amber-950'
+                            : 'border-slate-200 bg-white text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/40'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {checkpointFeedback && (
+                  <div
+                    role="status"
+                    className={`mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-xs leading-relaxed ${
+                      checkpointFeedback.isCorrect
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                        : 'border-amber-200 bg-amber-50 text-amber-950'
+                    }`}
+                  >
+                    <span className="min-w-0 flex-1">{checkpointFeedback.message}</span>
+                    {checkpointFeedback.isCorrect &&
+                      activeCheckpointIdx < socraticFlow.checkpoints.length - 1 && (
+                        <button
+                          type="button"
+                          onClick={handleNextCheckpoint}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                        >
+                          Next
+                          <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+
+          <hr className="border-slate-100" />
+
+          {/* Step 3: Feynman Check + Upfront Try This Angle + Pick or Type Rule */}
+          <div
+            id="feynman-check-section"
+            className={`scroll-mt-24 rounded-lg transition-all duration-300 ${
+              walkthroughHighlight === 'feynman'
+                ? 'p-2.5 ring-2 ring-indigo-500/40 bg-indigo-50/25'
+                : ''
+            }`}
+          >
             {/* 1. Header Row */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-semibold text-slate-500">
-                Step 2 · Feynman Check
+                Step 3 · Feynman Check
               </p>
               {!session.repaired && hasQuickHintPanel && (
                 <button
@@ -440,6 +658,47 @@ export function RepairDrawer({
               </div>
             )}
 
+            {/* 3b. Quick Pick: Plain-Word Core Rule Choices (Instant Unlock or Type Below) */}
+            {!session.repaired && (
+              <div className="mt-3 space-y-1.5">
+                <p className="text-[11px] font-semibold text-slate-600">
+                  Pick the core rule in plain words — or type your own below:
+                </p>
+                {socraticFlow.ruleChoices.map((choice) => {
+                  const picked = ruleChoiceFeedback?.choiceId === choice.id;
+                  return (
+                    <button
+                      key={choice.id}
+                      type="button"
+                      disabled={submitting}
+                      onClick={() =>
+                        handlePickRuleChoice(
+                          choice.id,
+                          choice.label,
+                          choice.isCorrect,
+                          choice.feedback,
+                        )
+                      }
+                      className={`w-full rounded-lg border px-3 py-2 text-left text-xs leading-snug transition-colors focus-visible:outline-2 focus-visible:outline-indigo-700 disabled:opacity-60 ${
+                        picked
+                          ? choice.isCorrect
+                            ? 'border-emerald-500 bg-emerald-50 font-semibold text-emerald-950'
+                            : 'border-amber-400 bg-amber-50 text-amber-950'
+                          : 'border-slate-200 bg-white text-slate-800 hover:border-emerald-300 hover:bg-emerald-50/40'
+                      }`}
+                    >
+                      {choice.label}
+                    </button>
+                  );
+                })}
+                {ruleChoiceFeedback && !ruleChoiceFeedback.isCorrect && (
+                  <p role="status" className="text-xs font-medium text-amber-800">
+                    {ruleChoiceFeedback.message}
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* 4. Input Textarea */}
             <label htmlFor="feynman-input" className="sr-only">
               Explain the concept in your own words
@@ -455,8 +714,16 @@ export function RepairDrawer({
                 if (stuckCoaching) setStuckCoaching(null);
                 if (confirmReplaceStarter) setConfirmReplaceStarter(false);
               }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  if (!aiActionDisabled) {
+                    void handleSubmitFeynman();
+                  }
+                }
+              }}
               disabled={submitting}
-              placeholder="Explain this idea in 1–2 plain sentences of your own words, like teaching a friend..."
+              placeholder="Explain this idea in 1–2 plain sentences of your own words (press Enter to submit)..."
               className="mt-2.5 w-full resize-y rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50"
             />
 
@@ -601,6 +868,84 @@ export function RepairDrawer({
                 </button>
               )}
             </div>
+
+            {/* Fresh Multiple-Choice Transfer Challenge + Exportable Study Repair Card (Immediate After Repair) */}
+            {session.repaired && (() => {
+              const mcq = getTransferMcq(session.subject, rootNode.title, session.problem);
+              return (
+                <div className="mt-5 space-y-4 border-t border-slate-200 pt-5">
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/35 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-indigo-950">
+                        Step 4 · Quick Transfer Challenge
+                      </p>
+                      <span className="text-[11px] font-medium text-indigo-700">
+                        {session.transferSolved ? 'Transfer Passed' : mcq.contextLabel}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-xs font-medium leading-relaxed text-slate-900 sm:text-[13px]">
+                      {mcq.question}
+                    </p>
+                    <div className="mt-2.5 space-y-1.5">
+                      {mcq.options.map((opt) => {
+                        const isPicked =
+                          mcqFeedback?.optionId === opt.id ||
+                          session.transferMcqSelectedId === opt.id;
+                        const isCorrectHighlight =
+                          isPicked && opt.isCorrect;
+                        const isWrongHighlight =
+                          isPicked && !opt.isCorrect;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setMcqFeedback({
+                                optionId: opt.id,
+                                isCorrect: opt.isCorrect,
+                                message: opt.feedback,
+                              });
+                              if (opt.isCorrect) {
+                                onPassTransferMcq(opt.id);
+                              }
+                            }}
+                            className={`w-full rounded-lg border px-3 py-2 text-left text-xs leading-snug transition-colors focus-visible:outline-2 focus-visible:outline-indigo-700 ${
+                              isCorrectHighlight
+                                ? 'border-emerald-500 bg-emerald-50 font-semibold text-emerald-950'
+                                : isWrongHighlight
+                                  ? 'border-amber-400 bg-amber-50 text-amber-950'
+                                  : 'border-slate-200 bg-white text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/40'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {(mcqFeedback || session.transferSolved) && (
+                      <p
+                        role="status"
+                        className={`mt-2.5 rounded-md border px-2.5 py-2 text-xs leading-relaxed ${
+                          mcqFeedback?.isCorrect || session.transferSolved
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                            : 'border-amber-200 bg-amber-50 text-amber-950'
+                        }`}
+                      >
+                        {mcqFeedback?.message ||
+                          'Transfer verified! You proved you can apply this rule in a brand-new context.'}
+                      </p>
+                    )}
+                  </div>
+
+                  <StudyRepairCard
+                    session={session}
+                    branch={branch}
+                    tone={tone}
+                    onNotify={onNotify}
+                  />
+                </div>
+              );
+            })()}
           </div>
         </div>
       </aside>
@@ -793,7 +1138,7 @@ export function RepairDrawer({
               {!session.transferProblem ? (
                 <button
                   type="button"
-                  disabled={aiActionDisabled}
+                  disabled={generatingTransfer}
                   onClick={handleStartTransfer}
                   className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-indigo-700 bg-indigo-50 px-4 py-2 text-sm font-semibold text-indigo-900 transition-colors hover:bg-indigo-100 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-indigo-700"
                 >
@@ -894,6 +1239,17 @@ export function RepairDrawer({
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {session.repaired && (
+            <div className="border-t border-slate-200 pt-4">
+              <StudyRepairCard
+                session={session}
+                branch={branch}
+                tone={tone}
+                onNotify={onNotify}
+              />
             </div>
           )}
         </div>

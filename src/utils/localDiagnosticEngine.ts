@@ -7,7 +7,13 @@ import type {
   TransferProblem,
 } from '../types';
 import { DEMO_DIAGNOSES, findInstantDemoDiagnosis } from '../data/demos';
-import { detectParroting, detectStuckIntent, PARROT_ALERT_MESSAGE } from './parroting';
+import {
+  detectParroting,
+  detectStuckIntent,
+  extractMeaningfulWords,
+  hasConceptKeyword,
+  PARROT_ALERT_MESSAGE,
+} from './parroting';
 import { validateDiagnosticInput, validateStudentResponse } from './validation';
 
 const SUBJECT_DEFAULT_GRAPHS: Record<Subject, DiagnosisPayload> = {
@@ -563,6 +569,380 @@ function pickTone<T extends Record<AdaptiveTone, string>>(copy: T, tone: Adaptiv
   return copy[tone] || copy.mentor;
 }
 
+interface ParsedTopicSpec {
+  pattern: RegExp;
+  rootTitle: string;
+  rootShort: string;
+  bridgeTitle: string;
+  bridgeShort: string;
+  targetTitle: string;
+  targetShort: string;
+  errorType: 'Conceptual Misconception' | 'Missing Prerequisite' | 'Procedural Slip';
+  confidenceScore: number;
+  summary: string;
+  rootSummary: string;
+  whyItMatters: string;
+  bridgeSummary: string;
+  microConcept: Record<AdaptiveTone, string>;
+  feynmanPrompt: string;
+  tryThisAngle: Record<AdaptiveTone, string>;
+  sentenceStarter: Record<AdaptiveTone, string>;
+  quickHint: Record<AdaptiveTone, string>;
+  stuckFollowUp: string;
+}
+
+const PARSED_TOPIC_SPECS: ParsedTopicSpec[] = [
+  {
+    pattern: /\b(force|mass|newton|inertia|f\s*=\s*m\s*\*?\s*a|friction)\b/,
+    rootTitle: 'Net Force vs. Mass (F = ma)',
+    rootShort: 'F = ma',
+    bridgeTitle: 'Mass Resists Acceleration',
+    bridgeShort: 'Inertia Bridge',
+    targetTitle: 'Solve Your Force & Mass Problem',
+    targetShort: 'Force Problem',
+    errorType: 'Conceptual Misconception',
+    confidenceScore: 92,
+    summary:
+      'Your reasoning treated force alone as determining speed or acceleration without dividing by mass. For the same net push, heavier objects accelerate proportionally less.',
+    rootSummary:
+      'Acceleration equals net force divided by mass (a = F/m), so mass measures how strongly an object resists changing velocity.',
+    whyItMatters:
+      'Ignoring mass or balanced opposing forces flips comparisons between heavy and light objects.',
+    bridgeSummary:
+      'Comparing net force against mass predicts exactly how rapidly velocity changes.',
+    microConcept: {
+      mentor:
+        'A push creates acceleration, while mass acts like resistance to change. Divide the leftover net force by mass to see how quickly the object speeds up.',
+      visual:
+        'Picture pushing an empty shopping cart versus a brick-filled cart with the same shove—the fuller cart barely budges because mass resists change.',
+      coach:
+        'Compute a = F_net / m. Equal net force never yields equal acceleration unless masses are identical.',
+    },
+    feynmanPrompt:
+      'In your own words, why does the same net force accelerate a light object more than a heavy one?',
+    tryThisAngle: {
+      mentor:
+        'Imagine giving a gentle shove to a bicycle and then the exact same shove to a parked truck—which one picks up speed faster?',
+      visual:
+        'Think of two sleds on ice pushed by identical springs: one carries a backpack, one carries a sofa.',
+      coach:
+        'Hold F_net constant in a = F_net / m and compare increasing m.',
+    },
+    sentenceStarter: {
+      mentor: 'With the exact same push, a heavier object speeds up less because...',
+      visual: 'Just like shoving an empty cart versus a full one, more mass...',
+      coach: 'Since acceleration equals net force over mass, greater mass...',
+    },
+    quickHint: {
+      mentor: 'Check whether your attempt forgot to include mass or opposing friction.',
+      visual: 'Put net force on top of the fraction and mass on the bottom.',
+      coach: 'Verify net force direction and divide by total mass.',
+    },
+    stuckFollowUp:
+      'Start with the bicycle vs. truck image: if you push both equally hard, which one moves faster and what property makes the other harder to budge?',
+  },
+  {
+    pattern: /\b(while\s+loop|for\s+loop|infinite\s+loop|off-by-one|\bloop\b|iterat)\b/,
+    rootTitle: 'Loop Progress & Exit Condition',
+    rootShort: 'Loop Exit',
+    bridgeTitle: 'Updating Loop State Each Turn',
+    bridgeShort: 'State Update',
+    targetTitle: 'Fix Your Loop Logic',
+    targetShort: 'Loop Problem',
+    errorType: 'Missing Prerequisite',
+    confidenceScore: 91,
+    summary:
+      'Your loop condition checks a boundary without proving that each iteration moves the state variable closer to making that condition false.',
+    rootSummary:
+      'Every loop requires a clear exit condition plus a state update inside the body that steadily approaches that boundary.',
+    whyItMatters:
+      'Missing or inverted updates cause infinite loops or off-by-one bugs.',
+    bridgeSummary:
+      'Tracing the first two turns and the final boundary turn reveals whether the loop stops right on time.',
+    microConcept: {
+      mentor:
+        'Think of a loop as a promise: each pass through the body must nudge the counter or state closer to the stop line so the condition eventually turns false.',
+      visual:
+        'Picture climbing down a staircase toward floor 0—if every step keeps you on the same stair, you never reach the bottom.',
+      coach:
+        'Verify the loop invariant and confirm monotonic progress toward the terminating condition on every path.',
+    },
+    feynmanPrompt:
+      'In your own words, what two parts must work together so a loop always finishes?',
+    tryThisAngle: {
+      mentor:
+        'If a timer checks "while seconds > 0, ring later," what step must happen inside the loop so the alarm ever stops?',
+      visual:
+        'Imagine a fuel gauge checked every second—without subtracting fuel, the warning light stays stuck forever.',
+      coach:
+        'Pair a terminating boolean guard with a strict state delta inside the loop body.',
+    },
+    sentenceStarter: {
+      mentor: 'For a loop to stop cleanly, each pass has to...',
+      visual: 'Like walking down stairs toward zero, every turn must...',
+      coach: 'Termination requires both a reachable exit guard and...',
+    },
+    quickHint: {
+      mentor: 'Trace your loop variable after turn 1, turn 2, and turn 3.',
+      visual: 'Circle the line inside the loop that moves your variable toward the boundary.',
+      coach: 'Check whether the update step executes on every branch.',
+    },
+    stuckFollowUp:
+      'Write down the starting value of your loop variable, then ask: after running the inside once, did that number get closer to stopping?',
+  },
+  {
+    pattern: /\b(derivative|differenti|tangent|power rule|chain rule|calculus|d\/dx)\b/,
+    rootTitle: 'Derivative as Instantaneous Slope',
+    rootShort: 'Instant Slope',
+    bridgeTitle: 'Height vs. Rate of Change',
+    bridgeShort: 'Slope Bridge',
+    targetTitle: 'Solve Your Derivative Problem',
+    targetShort: 'Derivative Task',
+    errorType: 'Conceptual Misconception',
+    confidenceScore: 92,
+    summary:
+      'Your attempt mixed up the value of the function (height) with its derivative (how steeply the curve is tilting at that exact instant).',
+    rootSummary:
+      'A derivative f′(x) reports the slope of the tangent line—the instantaneous rate of change—not the output height f(x).',
+    whyItMatters:
+      'Treating a zero height as a zero slope leads to wrong signs and missed critical points.',
+    bridgeSummary:
+      'Reading steepness separately from position lets you tell rising, falling, and flat moments apart.',
+    microConcept: {
+      mentor:
+        'The function tells you where you are on the curve; the derivative tells you how steeply you are climbing or dropping at that exact spot.',
+      visual:
+        'Picture biking up a hill: your altitude (height) is f(x), while the tilt under your tires is the derivative f′(x).',
+      coach:
+        'Distinguish f(x) (position/level) from f′(x) (instantaneous rate of change / tangent slope) before interpreting critical points.',
+    },
+    feynmanPrompt:
+      'In your own words, what is the difference between a function’s value and its derivative at a point?',
+    tryThisAngle: {
+      mentor:
+        'When your bank account crosses $0 while bills keep coming out, your balance is zero—is your spending rate zero too?',
+      visual:
+        'Imagine crossing sea level (height 0) while riding a downhill slide. Are your skis flat at that moment?',
+      coach:
+        'Evaluate f(x) and df/dx independently—crossing the x-axis does not imply a horizontal tangent.',
+    },
+    sentenceStarter: {
+      mentor: 'The original function tells me where something is, while the derivative tells me...',
+      visual: 'Like crossing sea level on a downhill ramp, the tilt can stay...',
+      coach: 'Separating f(x) from f′(x) prevents confusing value with...',
+    },
+    quickHint: {
+      mentor: 'Ask whether the curve is tilting up, tilting down, or flat at that x-value.',
+      visual: 'Lay a tiny pencil tangent along the curve at that point and check its slant.',
+      coach: 'Check the sign of the rate of change right before and after the point.',
+    },
+    stuckFollowUp:
+      'Start with the bike analogy: if you are rolling downhill right past sea level, is your altitude zero or is your steepness zero?',
+  },
+  {
+    pattern: /\b(probabilit|odds|dice|coin|bayes|independent|random|gambler|chance)\b/,
+    rootTitle: 'Independent Events Have No Memory',
+    rootShort: 'Independence',
+    bridgeTitle: 'Resetting Sample Space Each Trial',
+    bridgeShort: 'Trial Reset',
+    targetTitle: 'Solve Your Probability Problem',
+    targetShort: 'Probability Task',
+    errorType: 'Conceptual Misconception',
+    confidenceScore: 91,
+    summary:
+      'Your attempt let past outcomes distort the odds of the next independent event instead of resetting the probability space fresh for the new trial.',
+    rootSummary:
+      'When trials are independent, earlier results never influence or "owe" future outcomes—every fresh trial keeps its exact baseline odds.',
+    whyItMatters:
+      'Mixing up dependent draws with independent repeats causes the gambler’s fallacy.',
+    bridgeSummary:
+      'Checking whether outcomes actually alter the remaining pool decides whether odds stay fixed or update.',
+    microConcept: {
+      mentor:
+        'Independent random events have no memory. After five heads in a row, the coin does not feel pressured to balance things out—the next flip starts fresh.',
+      visual:
+        'Picture spinning a freshly reset spinner every turn; the pointer forgets where it stopped a second ago.',
+      coach:
+        'Test independence explicitly: if P(B | A) = P(B), prior streaks carry zero predictive weight for the next single trial.',
+    },
+    feynmanPrompt:
+      'In your own words, why do past streaks never change the odds of the next independent coin flip or roll?',
+    tryThisAngle: {
+      mentor:
+        'Does a shiny quarter sitting on your desk keep a tally sheet of how many times it landed heads yesterday?',
+      visual:
+        'Think of pulling a card, putting it right back, and shuffling completely—did the deck shrink?',
+      coach:
+        'Contrast sampling with replacement (fixed odds) against sampling without replacement (shifted odds).',
+    },
+    sentenceStarter: {
+      mentor: 'Even after a long streak, an independent trial stays the same odds because...',
+      visual: 'Just like putting a card back and reshuffling, each fresh flip...',
+      coach: 'Under independence, prior outcomes do not alter...',
+    },
+    quickHint: {
+      mentor: 'Check if anything was permanently removed from the pool before the next trial.',
+      visual: 'Ask: "Did the physical coin or die change at all?"',
+      coach: 'Verify whether P(next) depends on past history.',
+    },
+    stuckFollowUp:
+      'Think of putting a marble right back in a bag and shaking it: are the colors inside any different on draw #6 than draw #1?',
+  },
+  {
+    pattern: /\b(photosynthesis|chloroplast|calvin|chlorophyll|sunlight|light reaction|stomata)\b/,
+    rootTitle: 'Two-Stage Photosynthesis Flow',
+    rootShort: 'Light -> Sugar',
+    bridgeTitle: 'Energy Carrier Link (ATP & NADPH)',
+    bridgeShort: 'ATP Link',
+    targetTitle: 'Solve Your Photosynthesis Problem',
+    targetShort: 'Bio Problem',
+    errorType: 'Conceptual Misconception',
+    confidenceScore: 91,
+    summary:
+      'Your reasoning merged light capture and sugar building into one step, skipping how light reactions supply the ATP/NADPH energy carriers needed by the Calvin cycle.',
+    rootSummary:
+      'Photosynthesis runs in two linked stages: light reactions split water to charge ATP/NADPH (releasing O₂), and the Calvin cycle spends those carriers to turn CO₂ into glucose.',
+    whyItMatters:
+      'Cutting light, water, or CO₂ stalls a specific stage first rather than changing everything at once.',
+    bridgeSummary:
+      'Following ATP/NADPH between stages explains why sugar synthesis slows in darkness even with plenty of CO₂.',
+    microConcept: {
+      mentor:
+        'Treat photosynthesis like a solar-powered kitchen: first sunlight charges up energy batteries (ATP/NADPH), and then the next station uses those batteries to bake CO₂ into sugar.',
+      visual:
+        'Picture two connected rooms: Room 1 (Light) charges batteries and releases O₂; Room 2 (Calvin) spends batteries to build glucose.',
+      coach:
+        'Trace light-dependent reactions (H₂O → O₂ + ATP/NADPH) separately from carbon fixation (CO₂ + ATP/NADPH → glucose).',
+    },
+    feynmanPrompt:
+      'In your own words, how do the light reactions and the Calvin cycle depend on each other?',
+    tryThisAngle: {
+      mentor:
+        'Imagine a bakery whose mixer only runs on solar-charged batteries—if clouds block the sun, does adding extra flour still bake bread?',
+      visual:
+        'Follow the battery icon flowing from the sunlit leaf stage into the sugar-making stage.',
+      coach:
+        'Identify which stage produces the energy carriers consumed by the other.',
+    },
+    sentenceStarter: {
+      mentor: 'Photosynthesis works in two connected steps where light first...',
+      visual: 'Like solar-charged batteries powering a kitchen, the light step...',
+      coach: 'Carbon fixation halts in darkness because it depends on...',
+    },
+    quickHint: {
+      mentor: 'Track which molecule carries captured light energy into the sugar step.',
+      visual: 'Separate inputs (light, water, CO₂) into Stage 1 vs. Stage 2.',
+      coach: 'Verify the limiting reactant for the specific stage asked.',
+    },
+    stuckFollowUp:
+      'Just answer step one: in the solar bakery, if the sun turns off, what runs out first—the flour (CO₂) or the charged batteries?',
+  },
+  {
+    pattern: /\b(mitosis|meiosis|chromosome|chromatid|cytokinesis|cell division|prophase|anaphase)\b/,
+    rootTitle: 'DNA Copying & Equal Split (Mitosis)',
+    rootShort: 'Equal Split',
+    bridgeTitle: 'Keeping Chromosome Count Constant',
+    bridgeShort: '46 -> 46',
+    targetTitle: 'Solve Your Mitosis Problem',
+    targetShort: 'Mitosis Task',
+    errorType: 'Conceptual Misconception',
+    confidenceScore: 91,
+    summary:
+      'Your attempt confused body-cell division (mitosis, which keeps the exact chromosome count) with gamete halving (meiosis) or forgot that DNA duplicates before splitting.',
+    rootSummary:
+      'Before mitosis starts, the cell copies its entire DNA once, then separates sister chromatids evenly into two genetically identical daughter cells.',
+    whyItMatters:
+      'Missing the pre-division copy or mixing up mitosis vs. meiosis halves the chromosome count by mistake.',
+    bridgeSummary:
+      'Tracking copy-then-split guarantees each new body cell ends up with a complete matching instruction manual.',
+    microConcept: {
+      mentor:
+        'Think of mitosis as photocopying a full handbook once and then handing one complete identical copy to each of two new offices.',
+      visual:
+        'Picture 46 books doubled to 92 temporary copies, then dealt evenly into two neat stacks of 46.',
+      coach:
+        'Verify S-phase replication precedes M-phase separation: 2n → copied → two identical 2n daughter cells.',
+    },
+    feynmanPrompt:
+      'In your own words, why do both new cells after mitosis still have the same number of chromosomes as the starting cell?',
+    tryThisAngle: {
+      mentor:
+        'If you need two identical recipes for two kitchens, do you tear one page in half—or photocopy the whole recipe first?',
+      visual:
+        'Trace the number: start with 1 full set, copy it, then split evenly into 2 identical rooms.',
+      coach:
+        'Contrast mitotic duplication-preservation (two 2n cells) with meiotic reduction (four n cells).',
+    },
+    sentenceStarter: {
+      mentor: 'Both daughter cells keep the full chromosome count after mitosis because...',
+      visual: 'Like photocopying a recipe before sharing it, the cell first...',
+      coach: 'Mitosis preserves ploidy because DNA replication occurs before...',
+    },
+    quickHint: {
+      mentor: 'Check whether DNA gets copied BEFORE the cell pulls chromosomes apart.',
+      visual: 'Count: copy once, divide once -> 2 identical cells.',
+      coach: 'Confirm whether the question asks about body cells (mitosis) or gametes (meiosis).',
+    },
+    stuckFollowUp:
+      'Picture the recipe card analogy: before giving one full card to each of two friends, what do you do to the original card first?',
+  },
+];
+
+function buildPayloadFromSpec(spec: ParsedTopicSpec, subject: Subject, problem: string): DiagnosisPayload {
+  const snippet = problem.trim().slice(0, 90);
+  return {
+    isValidProblem: true,
+    primary: {
+      label: 'Primary Root Cause',
+      errorType: spec.errorType,
+      confidenceScore: spec.confidenceScore,
+      diagnosisSummary: spec.summary,
+      rootCauseTitle: spec.rootTitle,
+      nodes: [
+        {
+          id: 'p-root',
+          title: spec.rootTitle,
+          shortLabel: spec.rootShort,
+          role: 'root',
+          level: 0,
+          summary: spec.rootSummary,
+          whyItMatters: spec.whyItMatters,
+          microConcept: spec.microConcept,
+          feynmanPrompt: spec.feynmanPrompt,
+          tryThisAngle: spec.tryThisAngle,
+          sentenceStarter: spec.sentenceStarter,
+          quickHint: spec.quickHint,
+          stuckFollowUp: spec.stuckFollowUp,
+          hints: [spec.quickHint.mentor, spec.quickHint.coach],
+        },
+        {
+          id: 'p-bridge',
+          title: spec.bridgeTitle,
+          shortLabel: spec.bridgeShort,
+          role: 'bridge',
+          level: 1,
+          summary: spec.bridgeSummary,
+          whyItMatters: spec.whyItMatters,
+        },
+        {
+          id: 'p-target',
+          title: spec.targetTitle,
+          shortLabel: spec.targetShort,
+          role: 'target',
+          level: 2,
+          summary: snippet ? `Solve: "${snippet}${problem.trim().length > 90 ? '…' : ''}"` : spec.targetTitle,
+          whyItMatters: 'Connect the repaired rule back to your own problem with clear reasoning.',
+        },
+      ],
+      edges: [
+        { from: 'p-root', to: 'p-bridge', label: 'governs' },
+        { from: 'p-bridge', to: 'p-target', label: 'unlocks' },
+      ],
+    },
+    alternative: structuredClone((SUBJECT_DEFAULT_GRAPHS[subject] ?? SUBJECT_DEFAULT_GRAPHS.Other).alternative),
+  };
+}
+
 function makeCustomDiagnosis(params: {
   subject: Subject;
   problem: string;
@@ -584,13 +964,19 @@ function makeCustomDiagnosis(params: {
     return structuredClone(SUBJECT_DEFAULT_GRAPHS.Economics);
   }
 
+  for (const spec of PARSED_TOPIC_SPECS) {
+    if (spec.pattern.test(combined)) {
+      return buildPayloadFromSpec(spec, params.subject, params.problem);
+    }
+  }
+
   const base = structuredClone(
     SUBJECT_DEFAULT_GRAPHS[params.subject] ?? SUBJECT_DEFAULT_GRAPHS.Other,
   );
 
   // Add a clear, honest contextual note when a photo was uploaded in frontend-only mode.
   if (params.hasImage) {
-    base.primary.diagnosisSummary = `Your photo attachment was compressed and loaded cleanly. In frontend-only hackathon preview mode, TraceMind mapped a core ${params.subject} prerequisite check so you can walk through the full 60-second repair loop without any backend delay.`;
+    base.primary.diagnosisSummary = `Your photo attachment was compressed and loaded cleanly. In client-side mode, TraceMind mapped a core ${params.subject} prerequisite check so you can walk through the full 60-second repair loop instantly.`;
   } else if (params.problem.trim()) {
     const snippet = params.problem.trim().slice(0, 90);
     const targetNode = base.primary.nodes.find((n) => n.role === 'target');
@@ -629,6 +1015,7 @@ export function diagnoseLocally(params: {
 
 export function verifyFeynmanLocally(params: {
   tone: AdaptiveTone;
+  problem?: string;
   rootTitle: string;
   microConceptText: string;
   stuckFollowUp?: string;
@@ -642,9 +1029,20 @@ export function verifyFeynmanLocally(params: {
       parroted: false,
       isStuck: true,
       score: 0,
-      feedback:
-        params.stuckFollowUp ||
-        `Totally okay to pause here! Let's take one tiny step into "${params.rootTitle}" before worrying about the whole rule.`,
+      feedback: pickTone(
+        {
+          mentor:
+            params.stuckFollowUp ||
+            `Totally okay to pause here! Let's take one tiny step into "${params.rootTitle}"—rephrase it in your own words like teaching a friend.`,
+          visual:
+            params.stuckFollowUp ||
+            `No stress at all! Picture the analogy right above and describe just the first step in a quick sentence of your own.`,
+          coach:
+            params.stuckFollowUp ||
+            `Too vague to pass ("idk" / "ok"). Write at least 6 meaningful words explaining the core rule of "${params.rootTitle}" in your own words.`,
+        },
+        params.tone,
+      ),
       nextNudge: params.stuckFollowUp
         ? undefined
         : 'Start with just the first piece of the analogy above—what happens first in your own words?',
@@ -656,6 +1054,33 @@ export function verifyFeynmanLocally(params: {
     throw new Error(check.clarifyingPrompt ?? 'Please write a short explanation in your own words.');
   }
 
+  // Reject copy-paste from original question
+  if (params.problem && params.problem.trim().length > 15) {
+    const questionCopy = detectParroting(raw, params.problem, 0.72);
+    if (questionCopy.isParroting) {
+      return {
+        understood: false,
+        parroted: true,
+        isStuck: false,
+        overlapPercent: Math.round(questionCopy.overlapRatio * 100),
+        score: 20,
+        feedback: pickTone(
+          {
+            mentor:
+              'Good try, though that looks copied from the original question! Rephrase the underlying rule in your own everyday words.',
+            visual:
+              'You echoed the problem text itself—step back and sketch the hidden rule in a brand-new sentence of your own.',
+            coach:
+              'Rejected: verbatim/high overlap with the original question prompt. State the governing rule in fresh phrasing.',
+          },
+          params.tone,
+        ),
+        nextNudge: 'Skip the numbers and story from the question—just explain the core idea in plain words.',
+      };
+    }
+  }
+
+  // Reject parroting from Step 1 micro-concept
   if (params.microConceptText) {
     const parrotCheck = detectParroting(raw, params.microConceptText);
     if (parrotCheck.isParroting) {
@@ -665,7 +1090,16 @@ export function verifyFeynmanLocally(params: {
         isStuck: false,
         overlapPercent: Math.round(parrotCheck.overlapRatio * 100),
         score: 25,
-        feedback: PARROT_ALERT_MESSAGE,
+        feedback: pickTone(
+          {
+            mentor: PARROT_ALERT_MESSAGE,
+            visual:
+              'Looks very close to my explanation! Paint the idea with a fresh everyday picture in your own words.',
+            coach:
+              'Anti-parroting trigger: high word overlap with the explanation. Rephrase the rule independently in fewer words.',
+          },
+          params.tone,
+        ),
         nextNudge:
           'Use a simple everyday analogy or tell it in half as many words using your own phrasing.',
       };
@@ -673,23 +1107,43 @@ export function verifyFeynmanLocally(params: {
   }
 
   const words = raw.split(/\s+/).filter(Boolean);
+  const meaningfulWords = extractMeaningfulWords(raw);
+  const hasKeyword = hasConceptKeyword(raw, params.rootTitle, params.microConceptText);
   const hasReasoning = REASONING_MARKERS.test(raw);
-  const isSufficient = words.length >= 6 && (hasReasoning || words.length >= 9);
+  const isSufficientLength = words.length >= 6 && meaningfulWords.length >= 4;
 
-  if (isSufficient) {
+  if (isSufficientLength && hasKeyword && (hasReasoning || words.length >= 8)) {
     return {
       understood: true,
       parroted: false,
       isStuck: false,
-      score: hasReasoning ? 92 : 84,
+      score: hasReasoning ? 94 : 86,
       feedback: pickTone(
         {
-          mentor: `Great job putting "${params.rootTitle}" into your own words! You clearly captured the core idea without echoing the textbook wording—let's unlock the original problem.`,
-          visual: `Spot on! Your explanation builds a clear mental picture of "${params.rootTitle}" in fresh phrasing. Ready to unlock the target problem!`,
-          coach: `Verified: original phrasing and accurate intuition for "${params.rootTitle}". Moving straight to the unlocked target problem.`,
+          mentor: `Great job putting "${params.rootTitle}" into your own words! You clearly captured the core idea without echoing the wording—let's unlock the transfer challenge and original problem.`,
+          visual: `Spot on! Your explanation builds a clear mental picture of "${params.rootTitle}" in fresh phrasing. Ready for your next step!`,
+          coach: `Verified: original phrasing, ${meaningfulWords.length} meaningful terms, and concept keyword matched for "${params.rootTitle}". Prerequisite repaired.`,
         },
         params.tone,
       ),
+    };
+  }
+
+  if (isSufficientLength && !hasKeyword) {
+    return {
+      understood: false,
+      parroted: false,
+      isStuck: false,
+      score: 48,
+      feedback: pickTone(
+        {
+          mentor: `Nice effort! Try weaving in one key idea from "${params.rootTitle}" so I can tell how the rule works in your own words.`,
+          visual: `Good sentence length—now anchor your mental picture with one specific term tied directly to "${params.rootTitle}".`,
+          coach: `Missing core concept keyword for "${params.rootTitle}". Name the key mechanism explicitly in your rephrasing.`,
+        },
+        params.tone,
+      ),
+      nextNudge: 'Check the title of the broken node above and connect it directly to what happens first.',
     };
   }
 
@@ -701,11 +1155,11 @@ export function verifyFeynmanLocally(params: {
     feedback: pickTone(
       {
         mentor:
-          'You are on the right track—try adding one short "because" or everyday detail so it is crystal clear how the rule works.',
+          'You are on the right track—aim for at least 6 meaningful words with a quick "because" or everyday detail explaining how the rule works.',
         visual:
-          'Nice start! Picture how this looks in one real-world step and add a quick sentence describing what keeps happening.',
+          'Nice start! Stretch that into one fuller mental-picture sentence (6+ words) showing what keeps happening.',
         coach:
-          'Too brief to confirm mastery. Add one explicit cause-and-effect clause explaining why the rule holds.',
+          'Too brief to confirm mastery (minimum 6 words + concept keyword). Add one explicit cause-and-effect clause.',
       },
       params.tone,
     ),

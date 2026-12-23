@@ -128,6 +128,10 @@ export interface DiagnosticSession {
   lastSolutionFeedback?: SolutionCheckResult;
   transferProblem?: TransferProblem;
   transferSolved?: boolean;
+  transferMcqSelectedId?: string;
+  parsedLocally?: boolean;
+  userConfidence?: number;
+  triggeredRuleId?: string;
   lastTransferText?: string;
   lastTransferFeedback?: SolutionCheckResult;
 }
@@ -145,6 +149,8 @@ export interface ImpactMetrics {
   totalDiagnosed: number;
   totalRepaired: number;
   totalSolvedIndependently: number;
+  totalTransferPassed: number;
+  subjectsDiagnosed: number;
   repairRatePercent: number;
   independentSolveRatePercent: number;
   avgConfidence: number;

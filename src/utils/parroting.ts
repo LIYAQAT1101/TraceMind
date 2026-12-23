@@ -121,7 +121,7 @@ const STUCK_PHRASE_PATTERNS: RegExp[] = [
   /\b(no\s+idea|no\s+clue|idk|dunno|i\s+dk|beats\s+me)\b/i,
   /\b(what\s+(do\s+you\s+mean|does\s+that\s+mean|is\s+this))\b/i,
   /\b(explain\s+(again|simpler|simply|better|differently|more)|break\s+it\s+down|too\s+(hard|confusing|complicated))\b/i,
-  /^(help|help\s+me|stuck|lost|confused|huh|what|\?+|none|nothing|skip|pass|nope|no)[.!?\s]*$/i,
+  /^(help|help\s+me|stuck|lost|confused|huh|what|\?+|none|nothing|skip|pass|nope|no|ok|okay|k|sure|fine|yes|yeah|yep|got\s+it|makes\s+sense|understood|thanks|thx|cool|alright|good)[.!?\s]*$/i,
 ];
 
 export interface StuckIntentResult {
@@ -153,3 +153,66 @@ export function detectStuckIntent(studentText: string): StuckIntentResult {
   return { isStuck: false };
 }
 
+export function extractMeaningfulWords(text: string): string[] {
+  return normalizeTokens(text);
+}
+
+const CONCEPT_SYNONYM_GROUPS: { trigger: RegExp; keywords: RegExp }[] = [
+  {
+    trigger: /velocity|accelerat|peak|gravity|rate of change/,
+    keywords: /\b(gravity|pull|pulls|pulling|tug|tugging|force|accelerat\w*|velocity|speed|motion|zero|stop\w*|pause\w*|slope|steep\w*|tilt|rate|downward|constant|nonstop|change|changing|direction)\b/i,
+  },
+  {
+    trigger: /force|mass|newton|inertia/,
+    keywords: /\b(force|push|pull|mass|heavy|heavier|light|lighter|weight|resist\w*|inertia|accelerat\w*|motion|speed|change|net|balance\w*)\b/i,
+  },
+  {
+    trigger: /base case|recurs|stack|factorial/,
+    keywords: /\b(base|stop|stopping|stops|end|exit|return\w*|plain|value|call\w*|self|stack|pile\w*|frame\w*|memory|unwind\w*|nested|doll\w*|core|infinite|crash\w*|loop\w*|guard|condition)\b/i,
+  },
+  {
+    trigger: /\bloop\b|while|iterat/,
+    keywords: /\b(loop|update|change|changes|counter|progress|stop|stops|exit|end|condition|false|true|infinite|repeat\w*|step\w*)\b/i,
+  },
+  {
+    trigger: /shift|movement|supply|demand|price|shock/,
+    keywords: /\b(price|tag|axis|curve|line|shift\w*|move\w*|slide\w*|along|same|demand|supply|quantity|buyer\w*|shopper\w*|seller\w*|grower\w*|crop\w*|weather|menu|row|rung|ladder|taste\w*|income)\b/i,
+  },
+  {
+    trigger: /distribut|parenthes|expand|factor|sign/,
+    keywords: /\b(distribut\w*|multipl\w*|outer|outside|every|both|each|all|term\w*|parenthes\w*|bracket\w*|group\w*|box\w*|bag\w*|apple\w*|banana\w*|double\w*|scale\w*|item\w*|sign\w*|minus|plus)\b/i,
+  },
+  {
+    trigger: /derivative|tangent|calculus/,
+    keywords: /\b(derivative|slope|steep\w*|tilt|rate|change|changing|instant\w*|tangent|height|zero|cross\w*|curve|graph|decrease|increase|negative|positive)\b/i,
+  },
+  {
+    trigger: /probabilit|chance|coin|dice|independent/,
+    keywords: /\b(probabilit\w*|odds|chance|independent|reset\w*|memory|past|previous|trial\w*|flip\w*|roll\w*|coin|dice|50|half|same|gambler|fallacy|streak)\b/i,
+  },
+  {
+    trigger: /photosynthesis|chloroplast|sunlight|light reaction|calvin/,
+    keywords: /\b(light|sun\w*|energy|atp|nadph|water|oxygen|co2|carbon|glucose|sugar|chloroplast|plant|leaf|input|output|cycle|step\w*|stage\w*|sequence|first|dark\w*)\b/i,
+  },
+  {
+    trigger: /mitosis|chromosome|cell division|chromatid/,
+    keywords: /\b(mitosis|cell\w*|chromosom\w*|dna|copy|copied|copies|replicat\w*|identical|two|daughter|split\w*|divide\w*|even\w*|same|count|number|half|meiosis)\b/i,
+  },
+];
+
+export function hasConceptKeyword(
+  studentText: string,
+  rootTitle: string,
+  referenceText = '',
+): boolean {
+  const combinedTopic = `${rootTitle} ${referenceText}`.toLowerCase();
+  const group = CONCEPT_SYNONYM_GROUPS.find((g) => g.trigger.test(combinedTopic));
+  if (group && group.keywords.test(studentText)) {
+    return true;
+  }
+
+  // Fallback: match any meaningful content token from the root title or reference text
+  const sSet = new Set(normalizeTokens(studentText));
+  const refTokens = normalizeTokens(`${rootTitle} ${referenceText}`);
+  return refTokens.some((token) => token.length >= 4 && sSet.has(token));
+}

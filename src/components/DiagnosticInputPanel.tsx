@@ -1,4 +1,3 @@
-import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -6,19 +5,14 @@ import {
   Compass,
   RefreshCw,
   Search,
-  X,
 } from 'lucide-react';
 import { DEMO_SCENARIOS, SUBJECTS } from '../data/demos';
-import type { DemoScenario, Subject, UploadedImage } from '../types';
-import { compressImageToJpeg } from '../utils/imageCompression';
-
-const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+import type { DemoScenario, Subject } from '../types';
 
 interface DiagnosticInputPanelProps {
   subject: Subject;
   problem: string;
   attempt: string;
-  uploadedImage: UploadedImage | null;
   loading: boolean;
   loadingStage: string;
   clarifyingPrompt: string | null;
@@ -26,12 +20,11 @@ interface DiagnosticInputPanelProps {
   canRetry: boolean;
   cooldownSecondsLeft: number;
   limitReached: boolean;
-  remainingCalls: number;
-  callCap: number;
+  userConfidence: number;
+  onUserConfidenceChange: (value: number) => void;
   onSubjectChange: (subject: Subject) => void;
   onProblemChange: (value: string) => void;
   onAttemptChange: (value: string) => void;
-  onImageChange: (image: UploadedImage | null) => void;
   onLoadDemo: (demo: DemoScenario) => void;
   onSubmit: () => void;
   onRetry: () => void;
@@ -41,7 +34,6 @@ export function DiagnosticInputPanel({
   subject,
   problem,
   attempt,
-  uploadedImage,
   loading,
   loadingStage,
   clarifyingPrompt,
@@ -49,60 +41,16 @@ export function DiagnosticInputPanel({
   canRetry,
   cooldownSecondsLeft,
   limitReached,
-  remainingCalls,
-  callCap,
+  userConfidence,
+  onUserConfidenceChange,
   onSubjectChange,
   onProblemChange,
   onAttemptChange,
-  onImageChange,
   onLoadDemo,
   onSubmit,
   onRetry,
 }: DiagnosticInputPanelProps) {
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const uploadRequestRef = useRef(0);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [compressing, setCompressing] = useState(false);
-
-  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    setUploadError(null);
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    if (!ALLOWED_TYPES.has(file.type)) {
-      setUploadError('Please choose a JPG, PNG, or WebP photo.');
-      return;
-    }
-
-    const requestId = ++uploadRequestRef.current;
-    setCompressing(true);
-    try {
-      const compressed = await compressImageToJpeg(file);
-      if (requestId !== uploadRequestRef.current) return;
-      onImageChange(compressed);
-    } catch (err: unknown) {
-      if (requestId !== uploadRequestRef.current) return;
-      setUploadError(
-        err instanceof Error
-          ? err.message
-          : 'Could not read that image. Please try another file.',
-      );
-    } finally {
-      if (requestId === uploadRequestRef.current) {
-        setCompressing(false);
-      }
-    }
-  };
-
-  const handleRemoveImage = () => {
-    uploadRequestRef.current += 1;
-    setCompressing(false);
-    setUploadError(null);
-    onImageChange(null);
-  };
-
-  const buttonDisabled = loading || compressing || cooldownSecondsLeft > 0 || limitReached;
+  const buttonDisabled = loading || cooldownSecondsLeft > 0 || limitReached;
 
   return (
     <div className="mx-auto grid max-w-[1220px] gap-8 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.85fr)] lg:items-start">
@@ -120,8 +68,8 @@ export function DiagnosticInputPanel({
               Trace what went wrong
             </h2>
             <p className="mt-1 text-sm leading-relaxed text-slate-600">
-              Paste your question or upload a notebook photo. TraceMind finds the hidden broken
-              prerequisite instead of handing you the final answer.
+              Paste your question below or load an instant scenario. TraceMind finds the hidden
+              broken prerequisite instead of handing you the final answer.
             </p>
           </div>
         </div>
@@ -152,63 +100,24 @@ export function DiagnosticInputPanel({
           </div>
         </div>
 
-        {/* Multimodal Photo Upload Row */}
-        <div className="mb-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-700">
-              Photo Attachment <span className="font-normal text-slate-500">(optional)</span>
+        {/* Locked Photo Upload Row (Slim Compact Bar · Coming Soon in v2) */}
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2">
+          <span className="text-xs font-medium text-slate-500">
+            Photo OCR <span className="hidden text-slate-400 sm:inline">· v2</span>
+          </span>
+          <button
+            type="button"
+            disabled={true}
+            aria-disabled="true"
+            title="Handwritten OCR scanning is coming in v2. Paste your question or try an instant scenario."
+            className="inline-flex cursor-not-allowed items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-400"
+          >
+            <Camera className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+            <span>Upload Photo</span>
+            <span className="inline-flex items-center rounded-full border border-indigo-200/80 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+              Coming Soon
             </span>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-              onChange={handleFileSelected}
-              className="hidden"
-              aria-label="Upload handwritten or textbook problem photo"
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={loading || compressing}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-900 focus-visible:outline-2 focus-visible:outline-indigo-700 disabled:opacity-60"
-            >
-              <Camera className="h-3.5 w-3.5 text-indigo-700" aria-hidden="true" />
-              {compressing ? 'Optimizing photo...' : 'Upload Photo (Handwritten / Textbook)'}
-            </button>
-          </div>
-
-          {uploadError && (
-            <p role="alert" className="mt-1.5 text-xs font-medium text-red-700">
-              {uploadError}
-            </p>
-          )}
-
-          {uploadedImage && (
-            <div className="mt-2.5 flex items-center gap-3 rounded-lg border border-indigo-200 bg-indigo-50/40 p-2.5">
-              <img
-                src={uploadedImage.dataUrl}
-                alt={`Preview of uploaded problem photo ${uploadedImage.name}`}
-                className="h-14 w-14 shrink-0 rounded-md border border-slate-200 bg-white object-cover"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-semibold text-slate-900">
-                  {uploadedImage.name}
-                </p>
-                <p className="mt-0.5 text-[11px] text-slate-600">
-                  {(uploadedImage.sizeBytes / 1024).toFixed(0)} KB · JPEG · Ready to analyze with
-                  your notes
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleRemoveImage}
-                aria-label="Remove uploaded photo"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-          )}
+          </button>
         </div>
 
         {/* Field 1: Problem */}
@@ -224,11 +133,7 @@ export function DiagnosticInputPanel({
             rows={3}
             value={problem}
             onChange={(e) => onProblemChange(e.target.value)}
-            placeholder={
-              uploadedImage
-                ? 'Optional context if your photo already shows the full question...'
-                : 'e.g., A ball is thrown straight upward at 15 m/s. What is its acceleration at the very peak?'
-            }
+            placeholder="e.g., A ball is thrown straight upward at 15 m/s. What is its acceleration at the very peak?"
             className="w-full resize-y rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 transition-colors focus:border-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-100"
           />
         </div>
@@ -246,11 +151,7 @@ export function DiagnosticInputPanel({
             rows={3}
             value={attempt}
             onChange={(e) => onAttemptChange(e.target.value)}
-            placeholder={
-              uploadedImage
-                ? 'Optional note if your handwritten steps are visible in the photo...'
-                : 'Share what answer you got and why it seemed right at the time...'
-            }
+            placeholder="Share what answer you got and why it seemed right at the time..."
             className="w-full resize-y rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 transition-colors focus:border-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-100"
           />
         </div>
@@ -311,14 +212,46 @@ export function DiagnosticInputPanel({
           </div>
         )}
 
+        {/* Confidence Calibration Slider */}
+        <div className="mb-4 rounded-lg border border-slate-200/80 bg-slate-50/60 px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <label
+              htmlFor="confidence-calibration-slider"
+              className="font-medium text-slate-800"
+            >
+              How confident were you in your answer?
+            </label>
+            <span
+              className={`font-mono font-semibold tabular-nums ${
+                userConfidence >= 70 ? 'text-amber-800' : 'text-indigo-800'
+              }`}
+            >
+              {userConfidence}%{' '}
+              <span className="font-sans font-medium text-slate-500">
+                ({userConfidence >= 70 ? 'Certain' : userConfidence <= 30 ? 'Guessing' : 'Unsure'})
+              </span>
+            </span>
+          </div>
+          <div className="mt-1.5 flex items-center gap-2.5">
+            <span className="whitespace-nowrap text-[10px] text-slate-500">10% Guessing</span>
+            <input
+              id="confidence-calibration-slider"
+              type="range"
+              min={10}
+              max={100}
+              step={5}
+              value={userConfidence}
+              onChange={(e) => onUserConfidenceChange(Number(e.target.value))}
+              className="h-1.5 flex-1 cursor-pointer accent-indigo-700"
+            />
+            <span className="whitespace-nowrap text-[10px] text-slate-500">100% Certain</span>
+          </div>
+        </div>
+
         {/* Submit Action */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-4">
           <p className="text-xs text-slate-500">
-            Zero spoilers ·{' '}
-            <span className="font-mono tabular-nums">
-              {remainingCalls}/{callCap}
-            </span>{' '}
-            session checks left
+            Instant local diagnosis • Zero spoilers
           </p>
           <button
             type="button"
@@ -340,37 +273,123 @@ export function DiagnosticInputPanel({
         </div>
       </section>
 
-      {/* Right: 3 One-Click Demo Scenarios + How It Works */}
+      {/* Right: Mini Live Preview + 3 One-Click Demo Scenarios + How It Works */}
       <aside className="space-y-5">
+        {/* Compact 3-Node Mini Diagnostic Preview */}
+        <div
+          aria-label="Live diagnostic graph preview"
+          className="rounded-xl border border-indigo-200/80 bg-white p-4 sm:p-5"
+        >
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-slate-900">
+              Preview · How a gap is traced
+            </p>
+            <span className="text-[11px] font-medium text-indigo-700">
+              Zero spoilers
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-800">
+              Kinematics
+            </div>
+            <svg className="h-3 w-5 shrink-0" viewBox="0 0 20 12" aria-hidden="true">
+              <line x1="0" y1="6" x2="15" y2="6" stroke="#DC2626" strokeWidth="1.75" strokeDasharray="3 2" />
+              <path d="M13,2.5 L18.5,6 L13,9.5" fill="none" stroke="#DC2626" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <div className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1.5 font-semibold text-red-900">
+              Broken: v=0 means a=0
+            </div>
+            <svg className="h-3 w-5 shrink-0" viewBox="0 0 20 12" aria-hidden="true">
+              <line x1="0" y1="6" x2="15" y2="6" stroke="#059669" strokeWidth="1.75" />
+              <path d="M13,2.5 L18.5,6 L13,9.5" fill="none" stroke="#059669" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-semibold text-emerald-900">
+              Acceleration
+            </div>
+          </div>
+          <p className="mt-2.5 text-[11px] leading-relaxed text-slate-500">
+            TraceMind isolates the faulty rule before unlocking your original problem and a fresh transfer check.
+          </p>
+        </div>
+
         <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-          <div className="mb-3.5">
+          <div className="mb-3">
             <h3 className="font-display text-lg font-semibold text-slate-950">
               Try a sample scenario
             </h3>
             <p className="mt-0.5 text-xs text-slate-600">
-              Load a classic misconception in one click to test the full diagnostic graph.
+              Click a card or press <kbd className="rounded border border-slate-300 bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-700">1</kbd>{' '}
+              <kbd className="rounded border border-slate-300 bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-700">2</kbd>{' '}
+              <kbd className="rounded border border-slate-300 bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-700">3</kbd> to launch instantly.
             </p>
           </div>
 
+          {/* Sleek 1-line Confidence Slider for Scenario Quick-Launch */}
+          <div className="mb-3 flex items-center gap-2 rounded-lg border border-slate-100 bg-slate-50/80 px-2.5 py-1.5 text-[11px]">
+            <label
+              htmlFor="scenario-confidence-slider"
+              className="shrink-0 font-medium text-slate-600"
+            >
+              Confidence:
+            </label>
+            <input
+              id="scenario-confidence-slider"
+              type="range"
+              min={10}
+              max={100}
+              step={5}
+              value={userConfidence}
+              onChange={(e) => onUserConfidenceChange(Number(e.target.value))}
+              className="h-1 flex-1 cursor-pointer accent-indigo-700"
+            />
+            <span
+              className={`w-9 shrink-0 text-right font-mono font-semibold tabular-nums ${
+                userConfidence >= 70 ? 'text-amber-800' : 'text-indigo-800'
+              }`}
+            >
+              {userConfidence}%
+            </span>
+          </div>
+
           <div className="space-y-2.5">
-            {DEMO_SCENARIOS.map((demo, idx) => (
-              <button
-                key={demo.id}
-                type="button"
-                onClick={() => onLoadDemo(demo)}
-                disabled={loading}
-                className="group w-full rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 text-left transition-all duration-150 hover:border-indigo-300 hover:bg-indigo-50/40 focus-visible:outline-2 focus-visible:outline-indigo-700 disabled:opacity-60"
-              >
-                <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                  <span>{`0${idx + 1}. ${demo.subject}`}</span>
-                  <span className="font-medium text-indigo-700 opacity-90 group-hover:opacity-100">
-                    Load demo
-                  </span>
-                </div>
-                <p className="mt-1 text-sm font-semibold text-slate-900">{demo.title}</p>
-                <p className="mt-0.5 text-xs text-slate-600">{demo.subtitle}</p>
-              </button>
-            ))}
+            {DEMO_SCENARIOS.map((demo, idx) => {
+              const isFirst = idx === 0;
+              return (
+                <button
+                  key={demo.id}
+                  type="button"
+                  onClick={() => onLoadDemo(demo)}
+                  disabled={loading}
+                  className={`group w-full rounded-lg border p-3.5 text-left transition-all duration-150 focus-visible:outline-2 focus-visible:outline-indigo-700 disabled:opacity-60 ${
+                    isFirst
+                      ? 'border-indigo-300 bg-indigo-50/45 shadow-xs hover:border-indigo-400 hover:bg-indigo-50/80'
+                      : 'border-slate-200 bg-slate-50/70 hover:border-indigo-300 hover:bg-indigo-50/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5">
+                      <kbd className="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                        {idx + 1}
+                      </kbd>
+                      <span className={isFirst ? 'font-medium text-indigo-800' : 'text-slate-500'}>
+                        {demo.subject}
+                      </span>
+                    </span>
+                    {isFirst ? (
+                      <span className="inline-flex items-center rounded-full bg-indigo-800 px-2.5 py-0.5 text-[10.5px] font-semibold text-white">
+                        Try in 1 click
+                      </span>
+                    ) : (
+                      <span className="font-medium text-indigo-700 opacity-90 group-hover:opacity-100">
+                        Open demo
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-sm font-semibold text-slate-900">{demo.title}</p>
+                  <p className="mt-0.5 text-xs text-slate-600">{demo.subtitle}</p>
+                </button>
+              );
+            })}
           </div>
         </div>
 

@@ -76,7 +76,7 @@ export function looksLikeGibberish(input: string): boolean {
 }
 
 /**
- * Validates the diagnostic form before sending a request to Gemini.
+ * Validates the diagnostic form before running a client-side diagnostic check.
  * Returns a calm 1-line starter question when input is blank, too brief, or gibberish.
  * When a handwritten/textbook photo is attached, typed text may be brief or omitted.
  */

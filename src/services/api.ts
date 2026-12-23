@@ -54,6 +54,7 @@ export async function verifyFeynmanCheck(params: {
   try {
     return verifyFeynmanLocally({
       tone: params.tone,
+      problem: params.problem,
       rootTitle: params.rootTitle,
       microConceptText: params.microConceptText,
       stuckFollowUp: params.stuckFollowUp,

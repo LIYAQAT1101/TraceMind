@@ -25,6 +25,8 @@ import {
   formatTeacherSummary,
   parseImportedProgressJson,
 } from '../utils/importExport';
+import { classifyConfidence } from '../utils/calibration';
+import { ConfidenceAccuracyHeatmap } from './ConfidenceAccuracyHeatmap';
 
 interface ImpactDashboardProps {
   sessions: DiagnosticSession[];
@@ -61,6 +63,7 @@ export function ImpactDashboard({
 }: ImpactDashboardProps) {
   const metrics = useMemo(() => computeImpactMetrics(sessions), [sessions]);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [showCompare, setShowCompare] = useState(true);
   const [importFeedback, setImportFeedback] = useState<{
     kind: 'success' | 'error';
     message: string;
@@ -151,6 +154,18 @@ export function ImpactDashboard({
     );
   };
 
+  const readinessPercent =
+    metrics.totalDiagnosed === 0
+      ? 0
+      : Math.min(
+          100,
+          Math.round(
+            (metrics.repairRatePercent * 0.5) +
+              ((metrics.totalTransferPassed / metrics.totalDiagnosed) * 100 * 0.35) +
+              (Math.min(metrics.subjectsDiagnosed, 3) / 3) * 15,
+          ),
+        );
+
   return (
     <div className="mx-auto max-w-[1220px] space-y-6">
       {/* Header Row */}
@@ -166,6 +181,18 @@ export function ImpactDashboard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={showCompare}
+            onClick={() => setShowCompare((v) => !v)}
+            className={`inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-indigo-700 ${
+              showCompare
+                ? 'border-indigo-700 bg-indigo-50 text-indigo-900'
+                : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+            }`}
+          >
+            Judge Quick-Compare: {showCompare ? 'On' : 'Off'}
+          </button>
           <input
             ref={fileInputRef}
             type="file"
@@ -216,12 +243,12 @@ export function ImpactDashboard({
               className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 focus-visible:outline-2 focus-visible:outline-red-600"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Clear Data
+              Reset Demo Data
             </button>
           )}
           {confirmClear && (
             <div className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5">
-              <span className="text-xs font-medium text-red-900">Clear all?</span>
+              <span className="text-xs font-medium text-red-900">Reset all?</span>
               <button
                 type="button"
                 onClick={() => {
@@ -243,6 +270,60 @@ export function ImpactDashboard({
           )}
         </div>
       </div>
+
+      {/* Judge Quick-Compare Side-by-Side Card */}
+      {showCompare && (
+        <section
+          aria-label="Judge quick comparison"
+          className="grid gap-4 rounded-xl border border-indigo-200/80 bg-white p-5 md:grid-cols-2"
+        >
+          <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-4">
+            <p className="text-xs font-semibold text-slate-500">
+              Standard AI Wrapper
+            </p>
+            <h2 className="font-display mt-1 text-base font-semibold text-slate-900">
+              Shortcut Answers
+            </h2>
+            <ul className="mt-3 space-y-2 text-xs leading-relaxed text-slate-600">
+              <li className="flex items-start gap-2">
+                <X className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" aria-hidden="true" />
+                <span>Dumps the final answer immediately before checking prerequisites.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <X className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" aria-hidden="true" />
+                <span>Encourages copy-paste reading instead of own-words recall.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <X className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" aria-hidden="true" />
+                <span>Low retention — students repeat the exact same mistake on exams.</span>
+              </li>
+            </ul>
+          </div>
+
+          <div className="rounded-lg border border-indigo-200 bg-indigo-50/45 p-4">
+            <p className="text-xs font-semibold text-indigo-800">
+              TraceMind Diagnostic Graph
+            </p>
+            <h2 className="font-display mt-1 text-base font-semibold text-slate-950">
+              Verified Prerequisite Repair
+            </h2>
+            <ul className="mt-3 space-y-2 text-xs leading-relaxed text-slate-800">
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
+                <span>Zero spoilers — isolates and repairs the broken root concept first.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
+                <span>Anti-parroting Feynman check requires original own-words mastery.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
+                <span>Verified transfer question confirms understanding in a brand-new context.</span>
+              </li>
+            </ul>
+          </div>
+        </section>
+      )}
 
       {/* Import Status Feedback */}
       {importFeedback && (
@@ -272,6 +353,63 @@ export function ImpactDashboard({
           </button>
         </div>
       )}
+
+      {/* Live localStorage Personal Readiness Meter (Always Visible) */}
+      <section
+        aria-label="Personal readiness meter"
+        className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-slate-950">
+              Personal Readiness Meter
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Updated live from your completed diagnostic sessions saved in this browser.
+            </p>
+          </div>
+          <span className="font-mono text-2xl font-semibold text-indigo-800 tabular-nums">
+            {readinessPercent}%
+          </span>
+        </div>
+
+        <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+          <div
+            className="h-full rounded-full bg-indigo-700 transition-all duration-300"
+            style={{ width: `${readinessPercent}%` }}
+          />
+        </div>
+
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3.5">
+            <p className="text-xs font-medium text-slate-500">Prerequisites Repaired</p>
+            <p className="mt-1 font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
+              {metrics.totalRepaired}
+            </p>
+          </div>
+          <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3.5">
+            <p className="text-xs font-medium text-slate-500">Zero Spoilers Enforced</p>
+            <p className="mt-1 font-mono text-2xl font-semibold text-indigo-800 tabular-nums">
+              {metrics.totalDiagnosed}
+            </p>
+          </div>
+          <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3.5">
+            <p className="text-xs font-medium text-slate-500">Transfer Questions Passed</p>
+            <p className="mt-1 font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
+              {metrics.totalTransferPassed}
+            </p>
+          </div>
+          <div className="rounded-lg border border-slate-100 bg-slate-50/70 p-3.5">
+            <p className="text-xs font-medium text-slate-500">Subjects Diagnosed</p>
+            <p className="mt-1 font-mono text-2xl font-semibold text-slate-950 tabular-nums">
+              {metrics.subjectsDiagnosed}
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Live 2x2 Confidence vs. Accuracy Heatmap */}
+      <ConfidenceAccuracyHeatmap sessions={sessions} />
 
       {/* Empty State */}
       {sessions.length === 0 ? (
@@ -454,7 +592,13 @@ export function ImpactDashboard({
                         <td className="px-6 py-3.5">
                           <p className="font-medium text-slate-900">{branch.rootCauseTitle}</p>
                           <p className="mt-0.5 text-xs text-slate-500">
-                            {session.subject} · {new Date(session.createdAt).toLocaleDateString()}
+                            {session.subject} ·{' '}
+                            {new Date(session.createdAt).toLocaleString(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: 'numeric',
+                              minute: '2-digit',
+                            })}
                             {session.repaired ? ' · Next review in 24h' : ''}
                           </p>
                         </td>
@@ -463,22 +607,40 @@ export function ImpactDashboard({
                           {branch.confidenceScore}%
                         </td>
                         <td className="px-4 py-3.5">
-                          {session.solvedIndependently ? (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
-                              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                              Reasoning-Verified Mastery
-                            </span>
-                          ) : session.repaired ? (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-800">
-                              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              Repaired
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700">
-                              <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
-                              Needs Repair
-                            </span>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {session.solvedIndependently ? (
+                              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                                {session.transferSolved
+                                  ? 'Mastered · Transfer Verified'
+                                  : 'Reasoning-Verified Mastery'}
+                              </span>
+                            ) : session.repaired ? (
+                              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-800">
+                                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                Repaired
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700">
+                                <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                                Needs Repair
+                              </span>
+                            )}
+                            {session.repaired && (() => {
+                              const cal = classifyConfidence(session.userConfidence);
+                              return (
+                                <span
+                                  className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                                    cal.isBlindspot
+                                      ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                      : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                                  }`}
+                                >
+                                  {cal.label}
+                                </span>
+                              );
+                            })()}
+                          </div>
                         </td>
                         <td className="px-6 py-3.5 text-right">
                           <button
