@@ -751,7 +751,7 @@ export default function App() {
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-4 text-xs text-slate-500 sm:px-6 lg:px-8">
           <span>TraceMind · Misconception &amp; Prerequisite Diagnostic Engine</span>
           <span>
-            ConstructEd 2026 ·{' '}
+            SLAY HACKS 2026 ·{' '}
             <span className="font-mono tabular-nums">
               {aiGuard.quota.remaining}/{aiGuard.quota.cap}
             </span>{' '}

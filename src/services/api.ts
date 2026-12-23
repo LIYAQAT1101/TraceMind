@@ -6,6 +6,12 @@ import type {
   Subject,
   TransferProblem,
 } from '../types';
+import {
+  diagnoseLocally,
+  generateTransferLocally,
+  verifyFeynmanLocally,
+  verifySolutionLocally,
+} from '../utils/localDiagnosticEngine';
 
 export class ApiRequestError extends Error {
   readonly retryable: boolean;
@@ -19,56 +25,6 @@ export class ApiRequestError extends Error {
   }
 }
 
-async function postJson<T>(
-  url: string,
-  body: Record<string, unknown>,
-  timeoutMs = 40000,
-): Promise<T> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-
-    const data = await response.json().catch(() => null);
-    if (!response.ok) {
-      const msg =
-        data && typeof data.error === 'string'
-          ? data.error
-          : `Request failed (${response.status}). Please try again.`;
-      const retryable =
-        data && typeof data.retryable === 'boolean' ? data.retryable : response.status >= 500;
-      throw new ApiRequestError(msg, response.status, retryable);
-    }
-
-    if (!data) {
-      throw new ApiRequestError('Received an empty response from the server.', 502, true);
-    }
-    return data as T;
-  } catch (err) {
-    if (err instanceof ApiRequestError) throw err;
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new ApiRequestError(
-        'The diagnosis took too long to respond. Click Retry Request to try again.',
-        504,
-        true,
-      );
-    }
-    throw new ApiRequestError(
-      'Unable to reach the TraceMind server. Check your connection and retry.',
-      0,
-      true,
-    );
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 export async function diagnoseGap(params: {
   subject: Subject;
   problem: string;
@@ -76,7 +32,12 @@ export async function diagnoseGap(params: {
   tone?: AdaptiveTone;
   image?: { mimeType: string; base64: string } | null;
 }): Promise<DiagnosisPayload> {
-  return postJson<DiagnosisPayload>('/api/diagnose', params, 40000);
+  return diagnoseLocally({
+    subject: params.subject,
+    problem: params.problem,
+    attempt: params.attempt,
+    hasImage: Boolean(params.image),
+  });
 }
 
 export async function verifyFeynmanCheck(params: {
@@ -90,7 +51,21 @@ export async function verifyFeynmanCheck(params: {
   stuckFollowUp?: string;
   explanation: string;
 }): Promise<FeynmanCheckResult> {
-  return postJson<FeynmanCheckResult>('/api/verify-feynman', params, 25000);
+  try {
+    return verifyFeynmanLocally({
+      tone: params.tone,
+      rootTitle: params.rootTitle,
+      microConceptText: params.microConceptText,
+      stuckFollowUp: params.stuckFollowUp,
+      explanation: params.explanation,
+    });
+  } catch (err) {
+    throw new ApiRequestError(
+      err instanceof Error ? err.message : 'Please write a short explanation in your own words.',
+      400,
+      false,
+    );
+  }
 }
 
 export async function verifyFinalSolution(params: {
@@ -100,7 +75,19 @@ export async function verifyFinalSolution(params: {
   rootTitle: string;
   solution: string;
 }): Promise<SolutionCheckResult> {
-  return postJson<SolutionCheckResult>('/api/verify-solution', params, 25000);
+  try {
+    return verifySolutionLocally({
+      tone: params.tone,
+      rootTitle: params.rootTitle,
+      solution: params.solution,
+    });
+  } catch (err) {
+    throw new ApiRequestError(
+      err instanceof Error ? err.message : 'Please share your answer and reasoning.',
+      400,
+      false,
+    );
+  }
 }
 
 export async function generateTransferProblem(params: {
@@ -109,5 +96,8 @@ export async function generateTransferProblem(params: {
   rootTitle: string;
   rootSummary: string;
 }): Promise<TransferProblem> {
-  return postJson<TransferProblem>('/api/transfer-problem', params, 30000);
+  return generateTransferLocally({
+    subject: params.subject,
+    rootTitle: params.rootTitle,
+  });
 }

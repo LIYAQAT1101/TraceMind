@@ -17,6 +17,12 @@ import {
   toJpegFilename,
 } from './imageCompression';
 import { DEMO_SCENARIOS, DEMO_SCAFFOLDING, findInstantDemoDiagnosis } from '../data/demos';
+import {
+  diagnoseLocally,
+  generateTransferLocally,
+  verifyFeynmanLocally,
+  verifySolutionLocally,
+} from './localDiagnosticEngine';
 import type { DiagnosticSession } from '../types';
 
 test('anti-parroting detector catches verbatim copy-paste and >65% overlap while allowing original explanations', () => {
@@ -362,5 +368,113 @@ test('extractJsonString strips markdown fences even with surrounding prose', () 
   assert.deepEqual(JSON.parse(extractJsonString('Preamble {"a":2} trailing')), { a: 2 });
 });
 
+test('localDiagnosticEngine handles frontend-only diagnosis, Feynman checks, mastery, and transfer', () => {
+  // Invalid empty input without photo
+  const invalid = diagnoseLocally({ subject: 'Math', problem: '', attempt: '', hasImage: false });
+  assert.equal(invalid.isValidProblem, false);
+  assert.ok(invalid.clarifyingPrompt);
 
+  // Instant demo match
+  const physicsDemo = DEMO_SCENARIOS[0];
+  const demoDiag = diagnoseLocally({
+    subject: physicsDemo.subject,
+    problem: physicsDemo.problem,
+    attempt: physicsDemo.attempt,
+    hasImage: false,
+  });
+  assert.equal(demoDiag.isValidProblem, true);
+  assert.equal(demoDiag.primary.rootCauseTitle, 'Velocity vs. Acceleration');
 
+  // Custom Math expression without "expand" still routes to Distributive Property
+  const mathDiag = diagnoseLocally({
+    subject: 'Math',
+    problem: 'Simplify 2(3x + 4)',
+    attempt: 'I got 6x + 4',
+    hasImage: false,
+  });
+  assert.equal(mathDiag.isValidProblem, true);
+  assert.equal(mathDiag.primary.rootCauseTitle, 'The Distributive Property');
+  const mathRoot = mathDiag.primary.nodes.find((n) => n.role === 'root')!;
+  assert.ok(mathRoot.tryThisAngle?.mentor.includes('2 boxes'));
+
+  // Photo-only submission succeeds with honest frontend-only preview summary
+  const photoDiag = diagnoseLocally({
+    subject: 'Biology',
+    problem: '',
+    attempt: '',
+    hasImage: true,
+  });
+  assert.equal(photoDiag.isValidProblem, true);
+  assert.match(photoDiag.primary.diagnosisSummary, /frontend-only/i);
+
+  // Feynman stuck intent triggers supportive break-down instead of error/failure
+  const stuckRes = verifyFeynmanLocally({
+    tone: 'mentor',
+    rootTitle: mathRoot.title,
+    microConceptText: mathRoot.microConcept!.mentor,
+    stuckFollowUp: mathRoot.stuckFollowUp,
+    explanation: "i can't understand",
+  });
+  assert.equal(stuckRes.isStuck, true);
+  assert.equal(stuckRes.understood, false);
+  assert.equal(stuckRes.score, 0);
+
+  // Feynman anti-parroting catches verbatim copy of Step 1 micro-concept
+  const parrotRes = verifyFeynmanLocally({
+    tone: 'mentor',
+    rootTitle: mathRoot.title,
+    microConceptText: mathRoot.microConcept!.mentor,
+    stuckFollowUp: mathRoot.stuckFollowUp,
+    explanation: mathRoot.microConcept!.mentor,
+  });
+  assert.equal(parrotRes.parroted, true);
+  assert.equal(parrotRes.understood, false);
+
+  // Original own-words explanation passes Feynman Check
+  const passRes = verifyFeynmanLocally({
+    tone: 'visual',
+    rootTitle: mathRoot.title,
+    microConceptText: mathRoot.microConcept!.visual,
+    stuckFollowUp: mathRoot.stuckFollowUp,
+    explanation:
+      'Because there are 2 identical bags holding apples and bananas, both items get doubled when you unpack them.',
+  });
+  assert.equal(passRes.understood, true);
+  assert.equal(passRes.parroted, false);
+  assert.ok(passRes.score >= 84);
+
+  // Too-brief explanation nudges student instead of passing
+  const briefRes = verifyFeynmanLocally({
+    tone: 'coach',
+    rootTitle: mathRoot.title,
+    microConceptText: mathRoot.microConcept!.coach,
+    explanation: 'multiply both parts inside',
+  });
+  assert.equal(briefRes.understood, false);
+  assert.equal(briefRes.isStuck, false);
+
+  // Lucky guess without reasoning rejected
+  const lucky = verifySolutionLocally({
+    tone: 'mentor',
+    rootTitle: mathRoot.title,
+    solution: '6x + 8',
+  });
+  assert.equal(lucky.mastered, false);
+  assert.equal(lucky.reasoningValid, false);
+
+  // Reasoned solution achieves Reasoning-Verified Mastery
+  const mastered = verifySolutionLocally({
+    tone: 'mentor',
+    rootTitle: mathRoot.title,
+    solution: '6x + 8 because the outer 2 multiplies both 3x and 4 inside the parentheses.',
+  });
+  assert.equal(mastered.mastered, true);
+  assert.equal(mastered.reasoningValid, true);
+
+  // Transfer problem matches repaired root concept
+  const transfer = generateTransferLocally({
+    subject: 'Math',
+    rootTitle: 'The Distributive Property',
+  });
+  assert.equal(transfer.title, 'Pack & Unpack Distribution');
+});
