@@ -108,6 +108,7 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [canRetry, setCanRetry] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const diagnosisRunRef = useRef(0);
 
   useEffect(() => {
     try {
@@ -307,14 +308,49 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const handleNewDiagnosis = () => {
+  const focusProblemInput = useCallback(() => {
+    window.setTimeout(() => {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      const input = document.getElementById('problem-input') as HTMLTextAreaElement | null;
+      if (input) {
+        input.focus({ preventScroll: true });
+      }
+    }, 60);
+  }, []);
+
+  const handleEditProblem = () => {
+    diagnosisRunRef.current += 1;
+    setLoading(false);
     setActiveSessionId(null);
     setSelectedNodeId('');
     setWalkthroughActive(false);
+    setWalkthroughStep(2);
+    setExpandPrereqSignal(0);
+    setTraceOpenSignal(0);
     setClarifyingPrompt(null);
     setErrorMessage(null);
     setCanRetry(false);
     setActiveView('workspace');
+    focusProblemInput();
+  };
+
+  const handleNewDiagnosis = () => {
+    diagnosisRunRef.current += 1;
+    setLoading(false);
+    setActiveView('workspace');
+    setActiveSessionId(null);
+    setSelectedNodeId('');
+    setProblem('');
+    setAttempt('');
+    setUserConfidence(DEFAULT_USER_CONFIDENCE);
+    setWalkthroughActive(false);
+    setWalkthroughStep(2);
+    setExpandPrereqSignal(0);
+    setTraceOpenSignal(0);
+    setClarifyingPrompt(null);
+    setErrorMessage(null);
+    setCanRetry(false);
+    focusProblemInput();
   };
 
   const handleDiagnoseSubmit = async () => {
@@ -380,6 +416,7 @@ export default function App() {
       return;
     }
 
+    const runId = ++diagnosisRunRef.current;
     setLoading(true);
     aiGuard.startCooldown();
     try {
@@ -390,6 +427,8 @@ export default function App() {
         tone,
         image: null,
       });
+
+      if (diagnosisRunRef.current !== runId) return;
 
       aiGuard.consumeCall();
 
@@ -457,6 +496,7 @@ export default function App() {
       setActiveSessionId(newSession.id);
       setSelectedNodeId(rootNode?.id ?? '');
     } catch (err) {
+      if (diagnosisRunRef.current !== runId) return;
       if (err instanceof ApiRequestError) {
         setErrorMessage(err.message);
         setCanRetry(err.retryable);
@@ -465,7 +505,9 @@ export default function App() {
         setCanRetry(true);
       }
     } finally {
-      setLoading(false);
+      if (diagnosisRunRef.current === runId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -801,7 +843,7 @@ export default function App() {
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
                     <button
                       type="button"
-                      onClick={handleNewDiagnosis}
+                      onClick={handleEditProblem}
                       className="inline-flex items-center gap-1 font-medium text-slate-600 transition-colors hover:text-indigo-800"
                     >
                       <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
