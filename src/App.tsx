@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowLeftRight,
   CheckCircle2,
-  ChevronLeft,
   ShieldCheck,
 } from 'lucide-react';
 import type {
@@ -844,10 +844,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleEditProblem}
-                      className="inline-flex items-center gap-1 font-medium text-slate-600 transition-colors hover:text-indigo-800"
+                      className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 transition-colors hover:border-indigo-300 hover:bg-indigo-100 hover:text-indigo-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
                     >
-                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                      Edit problem
+                      <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      Back / Edit Problem
                     </button>
                     <span aria-hidden="true" className="text-slate-300">
                       ·
